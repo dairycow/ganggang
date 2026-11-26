@@ -256,7 +256,7 @@ class IntakeTest(unittest.TestCase):
         self.hypothesis()
         proc = self.intake()
         self.assertEqual(proc.returncode, 0, proc.stdout)
-        self.assertTrue(any("src/lib.rs is" in w and "non-test lines" in w for w in json.loads(proc.stdout)["warnings"]))
+        self.assertTrue(any("src/lib.rs grew to" in w and "non-test lines" in w for w in json.loads(proc.stdout)["warnings"]))
         (self.tmp / "src" / "lib.rs").write_text(body + "\n" + "\n".join(f"// line {n}" for n in range(400)) + "\n", encoding="utf-8")
         proc = self.intake()
         self.assertEqual(proc.returncode, 1)
