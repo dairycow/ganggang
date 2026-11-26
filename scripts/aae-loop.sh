@@ -36,6 +36,7 @@ CONT_TIMEOUTS=(1200 900)
 ENDPOINT="chutes"; ENDPOINT_MODEL=""; LATENCY=""
 COMPARES=(); COMPARE_LATENCY=()
 REPS=5; BASELINE_REPS=6; CONCURRENCY=3; MAX_TOKENS=60000000; CLOSE_RESERVE="75m"; PAIRS=3
+RECANDIDATE=""
 TOPUP=0; BENCH_RUNS=3; EVAL_RETRIES=6
 # Hard caps on the steps that run cargo, so a wedged build cannot stall the night.
 BUILD_TIMEOUT=2400; GATE_TIMEOUT=2400; BENCH_TIMEOUT=2400; DOCS_TIMEOUT=1500
@@ -102,6 +103,9 @@ Options:
   --skip-closeout        Skip confirmation, comparison, marathon and review
   --resume               Continue the session in --session-dir
   --fresh-clock          With --resume: start the budget from now
+  --recandidate LIST     With --resume: re-measure these commits first, as the
+                         next experiments, without an editor; LIST is
+                         COMMIT:EXP[,COMMIT:EXP] with EXP the earlier run
   --dry-run              Print the plan and the first editor prompt; no git
                          mutations, no editor, no eval
   --allow-main           Allow a session on main or master
@@ -151,6 +155,7 @@ while [[ $# -gt 0 ]]; do
     --skip-closeout) SKIP_CLOSEOUT=1; shift ;;
     --resume) RESUME=1; shift ;;
     --fresh-clock) RESTART_CLOCK=1; shift ;;
+    --recandidate) require_value "$@"; RECANDIDATE="$2"; shift 2 ;;
     --dry-run) DRY_RUN=1; shift ;;
     --allow-main) ALLOW_MAIN=1; shift ;;
     --eval-script) require_value "$@"; EVAL_SCRIPT="$2"; shift 2 ;;
@@ -491,8 +496,27 @@ recapture_baseline() {
     run_pass best "$suite" "$SESSION_DIR/eval/best-$suite.jsonl" || true
   done
 }
+side_holds() {  # suite: 0 when the pass rate holds, 1 when it dropped, 2 when the eval crashed
+  # One pass cannot convict a candidate: a suspected drop is confirmed with
+  # two more passes before it counts, and one failure in three is tolerated.
+  local suite="$1" out="$SESSION_DIR/eval/$NNN-$1.jsonl" i
+  run_pass candidate "$suite" "$out" || return 2
+  PY decide decide --latency "$LATENCY" --base "$SESSION_DIR/eval/best-$suite.jsonl" \
+    --cand "$out" $PASS_ONLY > "$DEC_SIDE"
+  if [[ "$(field "$DEC_SIDE" verdict)" == discard ]]; then
+    log "the $suite pass rate dropped on the first pass ($(field "$DEC_SIDE" reason)); confirming with two more"
+    for i in 1 2; do
+      run_pass candidate "$suite" "$out" || return 2
+    done
+    PY decide decide --latency "$LATENCY" --base "$SESSION_DIR/eval/best-$suite.jsonl" \
+      --cand "$out" $PASS_ONLY > "$DEC_SIDE"
+  fi
+  [[ "$(field "$DEC_SIDE" verdict)" == discard ]] && return 1
+  return 0
+}
+
 measure_behavioural() {
-  local core="$SESSION_DIR/eval/$NNN-core.jsonl" i suite
+  local core="$SESSION_DIR/eval/$NNN-core.jsonl" i suite rc
   if [[ -x "$SESSION_DIR/bin/best/gg" ]]; then
     if EVAL_ONLY="$CANARY" run_pass best core "$SESSION_DIR/eval/$NNN-canary.jsonl"; then
       # Loose on purpose: this model wanders from pass to pass, so only a
@@ -517,42 +541,25 @@ measure_behavioural() {
   decide_core "$core" ""
   set_from_dec
   if [[ "$verdict" != discard ]]; then
-    run_pass candidate heldout "$SESSION_DIR/eval/$NNN-heldout.jsonl" || { verdict=crash; reason="the heldout eval crashed"; return 0; }
-    run_pass candidate private "$SESSION_DIR/eval/$NNN-private.jsonl" || { verdict=crash; reason="the private eval crashed"; return 0; }
     for suite in heldout private; do
-      PY decide decide --latency "$LATENCY" --base "$SESSION_DIR/eval/best-$suite.jsonl" \
-        --cand "$SESSION_DIR/eval/$NNN-$suite.jsonl" $PASS_ONLY > "$DEC_SIDE"
-      if [[ "$(field "$DEC_SIDE" verdict)" == discard ]]; then
-        verdict=discard
-        reason="$reason; $suite: $(field "$DEC_SIDE" reason)"
-        return 0
-      fi
+      side_holds "$suite"
+      rc=$?
+      if [[ $rc -eq 2 ]]; then verdict=crash; reason="the $suite eval crashed"; return 0; fi
+      if [[ $rc -eq 1 ]]; then verdict=discard; reason="$reason; $suite: $(field "$DEC_SIDE" reason)"; return 0; fi
     done
   fi
   return 0
 }
-measure_non_regression() {  # deterministic and design changes
-  local suite
-  PY decide decide --latency "$LATENCY" --base "$SESSION_DIR/eval/best-core.jsonl" \
-    --cand "$SESSION_DIR/eval/$NNN-core.jsonl" $LOOSE > "$DEC"
-  if [[ "$(field "$DEC" verdict)" != keep ]]; then
-    verdict=discard; set_from_dec; reason="core: $reason"
-    return 0
-  fi
-  for suite in heldout private; do
-    PY decide decide --latency "$LATENCY" --base "$SESSION_DIR/eval/best-$suite.jsonl" \
-      --cand "$SESSION_DIR/eval/$NNN-$suite.jsonl" $PASS_ONLY > "$DEC_SIDE"
-    if [[ "$(field "$DEC_SIDE" verdict)" == discard ]]; then
-      verdict=discard; reason="$suite: $(field "$DEC_SIDE" reason)"; return 0
-    fi
-  done
-  verdict=keep; reason="no regression on core, heldout or private"
-  return 0
-}
+
+# Deterministic and design changes claim not to move what the model sees, and
+# a pass is never repeated exactly, so model-seconds say nothing about them
+# here. They are judged by the benches (deterministic) and by the pass rate
+# holding on every suite; the final confirmation and the design review see
+# the whole branch.
 measure_deterministic() {
-  local bench_reason
+  local bench_reason suite rc
   if [[ ! -f "$SESSION_DIR/report/bench-baseline.json" ]]; then
-    bench_reason="no bench baseline, so non-regression only"
+    bench_reason="no bench baseline, so the pass rate alone"
   else
     timeout -k 60 "$BENCH_TIMEOUT" "$BENCH_SCRIPT" --runs "$BENCH_RUNS" --json "$SESSION_DIR/report/bench-$NNN.json" \
       > "$SESSION_DIR/logs/bench-$NNN.txt" 2>&1 || { verdict=crash; reason="the benches failed to run or timed out"; return 0; }
@@ -563,11 +570,14 @@ measure_deterministic() {
     fi
     bench_reason="benches: $(field "$DEC" reason)"
   fi
-  run_pass candidate core "$SESSION_DIR/eval/$NNN-core.jsonl" || { verdict=crash; reason="the core eval crashed"; return 0; }
-  run_pass candidate heldout "$SESSION_DIR/eval/$NNN-heldout.jsonl" || { verdict=crash; reason="the heldout eval crashed"; return 0; }
-  run_pass candidate private "$SESSION_DIR/eval/$NNN-private.jsonl" || { verdict=crash; reason="the private eval crashed"; return 0; }
-  measure_non_regression
-  if [[ "$verdict" == keep ]]; then reason="$bench_reason; $reason"; fi
+  for suite in core heldout private; do
+    side_holds "$suite"
+    rc=$?
+    if [[ $rc -eq 2 ]]; then verdict=crash; reason="the $suite eval crashed"; return 0; fi
+    if [[ $rc -eq 1 ]]; then verdict=discard; reason="$suite: $(field "$DEC_SIDE" reason)"; return 0; fi
+  done
+  verdict=keep; reason="$bench_reason; the pass rate holds on core, heldout and private"
+  return 0
 }
 
 run_experiment() {
@@ -579,29 +589,45 @@ run_experiment() {
   budget=$(( $(remaining) - CLOSE_RESERVE_S - 600 ))
   (( budget < 300 )) && budget=300
   (( etime = EDITOR_TIMEOUT < budget ? EDITOR_TIMEOUT : budget ))
-  if [[ "$IDLE" -ge 3 ]]; then
-    assigned=$(grep -m1 '^- \[ \] ' "$SESSION_DIR/backlog.md" | sed 's/^- \[ \] //' || true)
+  summary="(re-measured)"
+  reflection=""
+  local again=""
+  # --recandidate COMMIT:EXP[,COMMIT:EXP]: the first experiments of this run
+  # re-measure commits an earlier run discarded, without an editor.
+  if [[ -n "$RECANDIDATE" ]]; then
+    again=$(printf '%s' "$RECANDIDATE" | cut -d, -f$((EXP - EXP_BASE)))
+    if [[ $((EXP - EXP_BASE)) -gt 1 && "$RECANDIDATE" != *,* ]]; then again=""; fi
   fi
-  PY prompt --session-dir "$SESSION_DIR" --root "$ROOT" --branch "$BRANCH" --best "$BEST_COMMIT" \
-    --exp "$EXP" --program "$PROGRAM" --backlog "$SESSION_DIR/backlog.md" \
-    --remaining "$(fmt_dur "$(remaining)")" --latency "$LATENCY" ${assigned:+--assigned "$assigned"} > "$prompt"
-  log "experiment $NNN: editor ($etime s cap)${assigned:+, assigned}"
-  local rc=0 cap pass
-  run_editor "$prompt" "$esess" "$etime" "$SESSION_DIR/editor/$NNN.out" "$SESSION_DIR/editor/$NNN.err" "$SESSION_DIR/editor/$NNN.rc" \
-    || rc=$?
-  # An editor that was cut off, or that stopped without a hypothesis, keeps
-  # its session and what it learned: it is asked to finish, not to start over.
-  pass=0
-  for cap in "${CONT_TIMEOUTS[@]}"; do
-    if [[ -s "$hyp" && $rc -ne 124 ]]; then break; fi
-    pass=$((pass + 1))
-    log "experiment $NNN: editor run $((pass + 1)) on the same session ($cap s cap)"
-    rc=0
-    run_editor "$SESSION_DIR/editor/continue.md" "$esess" "$cap" "$SESSION_DIR/editor/$NNN.out.$pass" \
-      "$SESSION_DIR/editor/$NNN.err.$pass" "$SESSION_DIR/editor/$NNN.rc.$pass" || rc=$?
-  done
   mkdir -p "$expdir"
-  PY state extract --session-file "$esess" > "$expdir/closing.json" 2>/dev/null || echo '{"summary": "", "reflection": ""}' > "$expdir/closing.json"
+  if [[ -n "$again" ]]; then
+    log "experiment $NNN: re-measuring ${again%%:*} (first measured as experiment ${again#*:}), no editor"
+    git -C "$ROOT" checkout -q "${again%%:*}" -- .
+    cp "$SESSION_DIR/report/experiments/$(printf '%03d' "$((10#${again#*:}))")/hypothesis.md" "$hyp"
+  else
+    if [[ "$IDLE" -ge 3 ]]; then
+      assigned=$(grep -m1 '^- \[ \] ' "$SESSION_DIR/backlog.md" | sed 's/^- \[ \] //' || true)
+    fi
+    PY prompt --session-dir "$SESSION_DIR" --root "$ROOT" --branch "$BRANCH" --best "$BEST_COMMIT" \
+      --exp "$EXP" --program "$PROGRAM" --backlog "$SESSION_DIR/backlog.md" \
+      --remaining "$(fmt_dur "$(remaining)")" --latency "$LATENCY" ${assigned:+--assigned "$assigned"} > "$prompt"
+    log "experiment $NNN: editor ($etime s cap)${assigned:+, assigned}"
+    local rc=0 cap pass
+    run_editor "$prompt" "$esess" "$etime" "$SESSION_DIR/editor/$NNN.out" "$SESSION_DIR/editor/$NNN.err" "$SESSION_DIR/editor/$NNN.rc" \
+      || rc=$?
+    # An editor that was cut off, or that stopped without a hypothesis, keeps
+    # its session and what it learned: it is asked to finish, not to start over.
+    pass=0
+    for cap in "${CONT_TIMEOUTS[@]}"; do
+      if [[ -s "$hyp" && $rc -ne 124 ]]; then break; fi
+      pass=$((pass + 1))
+      log "experiment $NNN: editor run $((pass + 1)) on the same session ($cap s cap)"
+      rc=0
+      run_editor "$SESSION_DIR/editor/continue.md" "$esess" "$cap" "$SESSION_DIR/editor/$NNN.out.$pass" \
+        "$SESSION_DIR/editor/$NNN.err.$pass" "$SESSION_DIR/editor/$NNN.rc.$pass" || rc=$?
+    done
+    mkdir -p "$expdir"
+    PY state extract --session-file "$esess" > "$expdir/closing.json" 2>/dev/null || echo '{"summary": "", "reflection": ""}' > "$expdir/closing.json"
+  fi
   summary=$(field "$expdir/closing.json" summary)
   reflection=$(field "$expdir/closing.json" reflection)
   if [[ -n "$reflection" && "$EXP" -gt 1 ]]; then
@@ -710,7 +736,7 @@ run_experiment() {
   fi
   IDLE=0
   PY state meta --session-dir "$SESSION_DIR" --exp "$EXP" --set "status=$verdict" --set-string "reason=$reason" "summary=$summary" "patch=$patch"
-  if [[ "$verdict" == keep || "$verdict" == discard || "$verdict" == inconclusive ]]; then
+  if [[ "$verdict" == keep || "$verdict" == discard || "$verdict" == inconclusive ]] && [[ "$class" == behavioural ]]; then
     # The trajectory plots the score that carried the verdict: paths for a
     # path-score keep or for anything not kept, medians for a strong-median keep.
     local headline="floor_ratio"
@@ -727,10 +753,15 @@ record_early() {  # status reason: the record of an attempt that never got measu
   PY state meta --session-dir "$SESSION_DIR" --exp "$EXP" --set "status=$1" --set-string "reason=$2" >/dev/null
 }
 measure_plain() {
-  run_pass candidate core "$SESSION_DIR/eval/$NNN-core.jsonl" || { verdict=crash; reason="the core eval crashed"; return 0; }
-  run_pass candidate heldout "$SESSION_DIR/eval/$NNN-heldout.jsonl" || { verdict=crash; reason="the heldout eval crashed"; return 0; }
-  run_pass candidate private "$SESSION_DIR/eval/$NNN-private.jsonl" || { verdict=crash; reason="the private eval crashed"; return 0; }
-  measure_non_regression
+  local suite rc
+  for suite in core heldout private; do
+    side_holds "$suite"
+    rc=$?
+    if [[ $rc -eq 2 ]]; then verdict=crash; reason="the $suite eval crashed"; return 0; fi
+    if [[ $rc -eq 1 ]]; then verdict=discard; reason="$suite: $(field "$DEC_SIDE" reason)"; return 0; fi
+  done
+  verdict=keep; reason="gates green and the pass rate holds on core, heldout and private"
+  return 0
 }
 
 # --- close-out ----------------------------------------------------------------

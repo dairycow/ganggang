@@ -391,16 +391,14 @@ def cmd_canary(args: argparse.Namespace) -> int:
                 {"task": name, "turns": [bm[name]["turns"], cm[name]["turns"]],
                  "gen_tok": [bm[name]["gen_tok"], cm[name]["gen_tok"]]}
             )
-    ok, base_passed, cand_passed = pass_rate_ok(base, cand, args.tolerance)
-    emit(
-        {
-            "drift": len(drifted) >= args.drift_tasks or not ok,
-            "drifted": drifted,
-            "pass_ok": ok,
-            "base_passed": base_passed,
-            "cand_passed": cand_passed,
-        }
+    # The pass check is per task: a canary pass holds three tasks and the
+    # stored baseline thirteen, so their pass counts are not comparable.
+    failed = sorted(
+        name for name in set(bm) & set(cm)
+        if cm[name]["pass"] < 0.5 and bm[name]["pass"] >= 0.5
     )
+    emit({"drift": len(drifted) >= args.drift_tasks or bool(failed), "drifted": drifted,
+          "failed": failed, "pass_ok": not failed})
     return 0
 
 

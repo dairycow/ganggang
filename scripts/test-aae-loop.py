@@ -144,6 +144,13 @@ class DecideTest(unittest.TestCase):
         two = module("decide", "canary", "--latency", LATENCY, "--base", write_records(self.tmp / "b.jsonl", base),
                      "--cand", write_records(self.tmp / "c.jsonl", [record(turns=(9, 12, 10))]))
         self.assertTrue(json.loads(two.stdout)["drift"])
+        # A canary that passes its own tasks is not drift, whatever the baseline's size.
+        subset = write_records(self.tmp / "sub.jsonl", [record(names=("T1",), turns=(4,))])
+        full = write_records(self.tmp / "full.jsonl", [record(), record(fails=("T3",)), record()])
+        clean = json.loads(module("decide", "canary", "--latency", LATENCY, "--base", full, "--cand", subset).stdout)
+        self.assertEqual((clean["drift"], clean["pass_ok"], clean["failed"]), (False, True, []))
+        broken = write_records(self.tmp / "broken.jsonl", [record(names=("T1",), turns=(4,), fails=("T1",))])
+        self.assertEqual(json.loads(module("decide", "canary", "--latency", LATENCY, "--base", full, "--cand", broken).stdout)["failed"], ["T1"])
 
     def test_health_flags_a_pass_that_did_no_work(self):
         dead = write_records(self.tmp / "dead.jsonl", [{**record(), "passed": 0, "total_gen_tok": 0, "total_sum_prompt": 0}])
@@ -501,7 +508,7 @@ if [[ "$n" -eq 1 ]]; then
   echo win > "$STUB_DIR/mode"
 else
   printf 'second\\n' >> src/lib.txt
-  printf 'Hypothesis: A second line helps too.\\nClass: behavioural\\nPrediction: x0.95.\\nEvidence: None yet.\\nRisk: None.\\n' > AAE-HYPOTHESIS.md
+  printf 'Hypothesis: A second line helps too.\\nClass: design\\nPrediction: x0.95.\\nEvidence: None yet.\\nRisk: None.\\n' > AAE-HYPOTHESIS.md
   echo loss > "$STUB_DIR/mode"
 fi
 python3 -c 'import json, sys; print(json.dumps({"type": "message", "message": {"role": "assistant", "content": "SUMMARY: change %s applied.\\n\\nREFLECTION: The previous result says the band is real.\\n" % sys.argv[1]}}))' "$n" >> "$AAE_SESS"
@@ -651,6 +658,21 @@ class LoopEndToEndTest(unittest.TestCase):
         self.assertEqual(proc.returncode, 1)
         self.assertIn("did no useful work on the first baseline pass (0/3 passed, 0 tokens)", proc.stderr)
         self.assertFalse((session / "report" / "aa.json").exists())
+
+    def test_recandidate_remeasures_a_commit_without_an_editor(self):
+        repo, session, args, env = self.rig()
+        self.run_phase(repo, args, env, "--iterations", "2")
+        discarded = json.loads((session / "report" / "experiments" / "002" / "meta.json").read_text())["commit"]
+        calls = (Path(env["STUB_DIR"]) / "calls").read_text()
+        proc = self.run_phase(repo, args, env, "--resume", "--iterations", "1", "--recandidate", f"{discarded}:2")
+        self.assertIn("re-measuring", proc.stdout)
+        self.assertNotIn("editor (", proc.stdout)
+        self.assertEqual((Path(env["STUB_DIR"]) / "calls").read_text(), calls)
+        rows = [json.loads(line) for line in (session / "ledger.jsonl").read_text().splitlines()]
+        self.assertEqual([row["outcome"] for row in rows], ["keep", "discard", "discard"])
+        self.assertEqual(json.loads((session / "report" / "experiments" / "003" / "meta.json").read_text())["title"],
+                         "A second line helps too.")
+        self.assertEqual(git(repo, "rev-list", "--count", "HEAD").strip(), "2")
 
     def test_resume_refuses_a_missing_session(self):
         tmp = Path(tempfile.mkdtemp())

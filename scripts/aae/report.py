@@ -210,7 +210,7 @@ def build_report(data: dict) -> str:
     metas = data["metas"]
     points, cumulative = trajectory_points(metas)
     kept = [meta for meta in metas if meta.get("status") == "keep"]
-    evaluated = [meta for meta in metas if isinstance(meta.get("ratio"), (int, float))]
+    evaluated = [meta for meta in metas if meta.get("status") in ("keep", "discard", "inconclusive")]
     unproductive = [
         entry for entry in data["ledger"]
         if entry.get("outcome") in ("gate_failed", "no_change", "editor_escaped", "no_hypothesis", "crash")
