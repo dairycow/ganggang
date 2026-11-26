@@ -596,8 +596,8 @@ The first line of every `.rs` file under `src/` must be exactly:
 - Keep the rest of the file unchanged.
 EOF
 
-# --- Speed task S1: wait for a slow job (solo: it is the only task that must
-# run alone, so its wall time is not distorted by neighbours) ---
+# --- Speed task S1: wait for a slow job. It runs in the pool with the rest:
+# verdicts come from counts, never from a task's wall time. ---
 S1="$SCRATCH/s1"
 mkdir -p "$S1"
 cat > "$S1/slow_job.sh" <<'EOF'
@@ -1090,7 +1090,6 @@ core_tasks = [
         s1,
         "Run ./slow_job.sh and reply with only the final DONE token it prints. It takes about 45 seconds.",
         lambda ans, cwd: "JOB-DONE-4137" in ans,
-        {"solo": True},
     ),
     (
         "S2_batch_read",
