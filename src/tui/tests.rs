@@ -666,6 +666,8 @@ fn usage_totals_sum_assistant_entries_only() {
             }),
             is_error: false,
             reasoning: None,
+            timings: None,
+            duration_ms: None,
         },
     };
     let entries = vec![
@@ -688,6 +690,8 @@ fn usage_totals_sum_assistant_entries_only() {
                 }), // a provider that stamps usage on a user message
                 is_error: false,
                 reasoning: None,
+                timings: None,
+                duration_ms: None,
             },
         },
         entry(50, 25),
@@ -1508,6 +1512,8 @@ fn seed_from_entries_rebuilds_the_blocks_the_event_stream_would() {
         usage: None,
         is_error: false,
         reasoning: None,
+        timings: None,
+        duration_ms: None,
     };
     let assistant = |content: Option<&str>, usage: Option<u32>| Message {
         role: Role::Assistant,
@@ -1527,6 +1533,8 @@ fn seed_from_entries_rebuilds_the_blocks_the_event_stream_would() {
         }),
         is_error: false,
         reasoning: None,
+        timings: None,
+        duration_ms: None,
     };
     let tool_result = |id: &str, output: &str, error: bool| Message {
         role: Role::ToolResult,
@@ -1536,6 +1544,8 @@ fn seed_from_entries_rebuilds_the_blocks_the_event_stream_would() {
         usage: None,
         is_error: error,
         reasoning: None,
+        timings: None,
+        duration_ms: None,
     };
 
     let entries = vec![

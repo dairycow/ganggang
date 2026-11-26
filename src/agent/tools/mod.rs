@@ -2,6 +2,8 @@
 //!
 //! Tools are plain values in and out. A failed tool is a *value* (`is_error`)
 //! fed back to the model — only transport and session IO may abort a run.
+//! The dispatch the agent loop uses is in [`timed`]: the same two paths,
+//! reporting how long each tool ran.
 
 use std::future::Future;
 use std::path::PathBuf;
@@ -24,9 +26,11 @@ mod ls;
 mod outline;
 mod path;
 mod read;
+mod timed;
 mod write;
 
 pub(crate) use path::{display, display_relative, resolve_path, resolve_walk_root};
+pub use timed::TimedResult;
 
 /// What a tool produced. `is_error` results go back to the model verbatim;
 /// they never propagate as Rust errors.
@@ -157,22 +161,11 @@ impl Registry {
     /// touching the tool; unparseable arguments (checked first), unknown
     /// names, and field-level argument problems are error *results* — the
     /// model can read them and retry.
+    ///
+    /// The result alone; [`dispatch_timed`](Self::dispatch_timed) is the
+    /// same run with the time the tool took.
     pub async fn dispatch(&self, call: &ToolCall, cancel: &Cancel) -> ToolResult {
-        if let Some(detail) = &call.args_error {
-            return ToolResult::err(format!("arguments were not valid JSON: {detail}"));
-        }
-        let Some(tool) = self.0.iter().find(|t| t.name() == call.name) else {
-            return ToolResult::err(format!("unknown tool: {}", call.name));
-        };
-        if cancel.is_cancelled() {
-            // Before the tool, not inside it: an Esc must not pay for one
-            // more command's startup.
-            return ToolResult::err("aborted by user".into());
-        }
-        if let Some(rejection) = unknown_args(tool.as_ref(), call) {
-            return rejection;
-        }
-        tool.execute(&call.args, cancel).await
+        self.dispatch_timed(call, cancel).await.result
     }
 
     /// Execute a slice of calls concurrently (bounded at 8 in-flight),
@@ -180,46 +173,15 @@ impl Registry {
     /// the user's stop request: one that has not started when it lands is
     /// answered without running, and one already running sees it through
     /// the same [`Cancel`] a sequential call would.
+    ///
+    /// The results alone; the agent loop records how long each call took,
+    /// so it reads [`dispatch_parallel_timed`](Self::dispatch_parallel_timed).
+    #[cfg_attr(not(test), allow(dead_code))]
     pub async fn dispatch_parallel(&self, calls: &[ToolCall], cancel: &Cancel) -> Vec<ToolResult> {
-        let sem = Arc::new(tokio::sync::Semaphore::new(8));
-        let mut set = tokio::task::JoinSet::new();
-        for (idx, call) in calls.iter().enumerate() {
-            if let Some(detail) = &call.args_error {
-                let msg = format!("arguments were not valid JSON: {detail}");
-                set.spawn(async move { (idx, ToolResult::err(msg)) });
-                continue;
-            }
-            let Some(tool) = self.0.iter().find(|t| t.name() == call.name).cloned() else {
-                let msg = format!("unknown tool: {}", call.name);
-                set.spawn(async move { (idx, ToolResult::err(msg)) });
-                continue;
-            };
-            let args = call.args.clone();
-            let sem = sem.clone();
-            let cancel = cancel.clone();
-            let rejection = unknown_args(tool.as_ref(), call);
-            set.spawn(async move {
-                let _permit = sem.acquire_owned().await;
-                if cancel.is_cancelled() {
-                    return (idx, ToolResult::err("aborted before execution".into()));
-                }
-                if let Some(rejection) = rejection {
-                    return (idx, rejection);
-                }
-                let res = tool.execute(&args, &cancel).await;
-                (idx, res)
-            });
-        }
-        let mut out: Vec<Option<ToolResult>> = vec![None; calls.len()];
-        while let Some(joined) = set.join_next().await {
-            if let Ok((idx, res)) = joined
-                && let Some(slot) = out.get_mut(idx)
-            {
-                *slot = Some(res);
-            }
-        }
-        out.into_iter()
-            .map(|r| r.unwrap_or_else(|| ToolResult::err("tool task panicked".into())))
+        self.dispatch_parallel_timed(calls, cancel)
+            .await
+            .into_iter()
+            .map(|timed| timed.result)
             .collect()
     }
 }

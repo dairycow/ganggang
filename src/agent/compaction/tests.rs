@@ -18,6 +18,8 @@ fn msg_entry(id: &str, role: Role, content: &str, usage: Option<Usage>) -> Entry
             usage,
             is_error: false,
             reasoning: None,
+            timings: None,
+            duration_ms: None,
         },
     }
 }

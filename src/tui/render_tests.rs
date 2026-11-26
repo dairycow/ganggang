@@ -192,6 +192,8 @@ fn an_empty_session_draws_the_welcome_block() {
             usage: None,
             is_error: false,
             reasoning: None,
+            timings: None,
+            duration_ms: None,
         },
     }]);
     draw(&mut terminal, &mut state);

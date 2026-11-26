@@ -6,6 +6,8 @@ Every conversation is an append-only JSONL file under `~/.gg/sessions/<cwd-slug>
 
 The first line is a header (`type`, `version`, `id`, timestamp, cwd and model). A session started by another run's `bash` tool also records that run's id as `parent_id`; see [Delegation](delegation.md).
 
+An assistant entry carries `timings`, the server's own prompt and generation times and cache count, whenever the server reports them (a local Strata server does). A tool result carries `duration_ms`, the time the tool took to run in milliseconds; a call that never ran (denied by a hook, aborted, unknown or given invalid arguments) has none.
+
 | Command | Action |
 |---|---|
 | `gg -c` | Continue the newest session for this directory |

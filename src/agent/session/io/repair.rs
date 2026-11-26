@@ -71,6 +71,8 @@ pub fn repair_dangling_tool_calls(
                 usage: None,
                 is_error: true,
                 reasoning: None,
+                timings: None,
+                duration_ms: None,
             },
         };
         store.append(&entry)?;

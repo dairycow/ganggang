@@ -415,6 +415,8 @@ fn resume_seeds_thinking_before_the_text() {
             tool_call_id: None,
             usage: None,
             is_error: false,
+            timings: None,
+            duration_ms: None,
         },
     };
     let entries = vec![
@@ -430,6 +432,8 @@ fn resume_seeds_thinking_before_the_text() {
                 tool_call_id: None,
                 usage: None,
                 is_error: false,
+                timings: None,
+                duration_ms: None,
             },
         },
         assistant(Some("pondered"), Some("hello")),

@@ -7,12 +7,14 @@ Run with ``python3 scripts/test-session-digest.py``.
 from __future__ import annotations
 
 import contextlib
+import calendar
 import importlib
 import io
 import json
 import sys
 import tempfile
 import unittest
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 SCRIPT_DIR = Path(__file__).resolve().parent
@@ -291,6 +293,279 @@ class SessionDigestTest(unittest.TestCase):
         code, out = run_main(["--sessions-dir", "/nonexistent/path/xyz"])
         self.assertEqual(code, 0)
         self.assertIn("No session directory", out)
+
+
+# ------------------------------------------------------------ time fixtures
+
+BASE = datetime(2026, 11, 26, 10, 0, 0, tzinfo=timezone.utc)
+
+
+def at(seconds):
+    """An entry timestamp: ``seconds`` after BASE, in gg's RFC 3339 form."""
+    moment = BASE + timedelta(seconds=seconds)
+    return moment.isoformat().replace("+00:00", "Z")
+
+
+def user(seconds, text="go"):
+    return {
+        "type": "message",
+        "id": "u",
+        "timestamp": at(seconds),
+        "message": {"role": "user", "content": text},
+    }
+
+
+def call(call_id, name, args=None):
+    return {"id": call_id, "name": name, "args": args or {}}
+
+
+def assistant(seconds, calls=(), timings=None, content=None):
+    message = {"role": "assistant", "content": content, "tool_calls": list(calls)}
+    if timings is not None:
+        message["timings"] = timings
+    return {
+        "type": "message",
+        "id": "a",
+        "timestamp": at(seconds),
+        "message": message,
+    }
+
+
+def tool_result(seconds, call_id, duration_ms=None, content="out"):
+    message = {"role": "tool_result", "tool_call_id": call_id, "content": content}
+    if duration_ms is not None:
+        message["duration_ms"] = duration_ms
+    return {
+        "type": "message",
+        "id": "t",
+        "timestamp": at(seconds),
+        "message": message,
+    }
+
+
+NO_TIME = {"request_s": 0.0, "tool_s": 0.0, "sleep_poll": {"count": 0, "seconds": 0.0}}
+
+
+class TimeBreakdownTest(unittest.TestCase):
+    """The per-session ``time`` block, its aggregate, and its Markdown."""
+
+    def digest(self, entries):
+        """(session, aggregate, markdown) for one session file."""
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            write_session(tmp, "20261126-120000", "aaaaaaaa-0000-1111-2222-333344445555", entries)
+            code, out = run_main(["--sessions-dir", str(tmp), "--json"])
+            self.assertEqual(code, 0)
+            payload = json.loads(out)
+            code, markdown = run_main(["--sessions-dir", str(tmp)])
+            self.assertEqual(code, 0)
+            self.assertEqual(len(payload["sessions"]), 1)
+            return payload["sessions"][0], payload["aggregate"], markdown
+
+    def test_time_sums_requests_tools_sleep_polls_and_server_timings(self):
+        session, aggregate, markdown = self.digest(
+            [
+                user(0),
+                assistant(
+                    2.5,
+                    [call("c1", "read", {"path": "/a"}), call("c2", "bash", {"command": "sleep 30"})],
+                    timings={"prompt_ms": 1500.0, "predicted_ms": 1000.0, "cache_n": 900, "prompt_n": 100},
+                ),
+                tool_result(3.0, "c1", duration_ms=400),
+                tool_result(33.0, "c2", duration_ms=30000),
+                assistant(
+                    35.0,
+                    timings={"prompt_ms": 500, "predicted_ms": 500, "cache_n": 0, "prompt_n": 100},
+                    content="done",
+                ),
+            ]
+        )
+        # Requests: 0 -> 2.5 and 33 -> 35. The batch: 2.5 -> its last
+        # result at 33. The bash call sleeps for 30 s and is timed by
+        # duration_ms. Cache: 900 of (900 + 100) processed prompt tokens.
+        self.assertEqual(
+            session["time"],
+            {
+                "request_s": 4.5,
+                "tool_s": 30.5,
+                "sleep_poll": {"count": 1, "seconds": 30.0},
+                "prefill_s": 2.0,
+                "decode_s": 1.5,
+                "cache_pct": 81.8,
+            },
+        )
+        self.assertEqual(aggregate["total_request_s"], 4.5)
+        self.assertEqual(aggregate["total_tool_s"], 30.5)
+        self.assertEqual(aggregate["total_sleep_poll"], {"count": 1, "seconds": 30.0})
+        self.assertEqual(aggregate["total_prefill_s"], 2.0)
+        self.assertEqual(aggregate["total_decode_s"], 1.5)
+        self.assertEqual(aggregate["cache_pct"], 81.8)
+        self.assertIn(
+            "- Time: request 4.5s, tools 30.5s, sleep-poll 1 calls 30s, "
+            "prefill 2.0s, decode 1.5s, cache 81.8%",
+            markdown,
+        )
+
+    def test_a_gap_over_an_hour_is_a_resumed_session_not_a_wait(self):
+        session, _, _ = self.digest(
+            [
+                user(0),
+                assistant(2.0, [call("c1", "bash", {"command": "sleep 30"})]),
+                tool_result(32.0, "c1"),
+                # Two hours later: a resumed session, not a slow request.
+                assistant(7202.0, [call("c2", "bash", {"command": "echo hi"})]),
+                # Two hours after it was asked for: a repaired result.
+                tool_result(14402.0, "c2"),
+            ]
+        )
+        self.assertEqual(
+            session["time"],
+            {"request_s": 2.0, "tool_s": 30.0, "sleep_poll": {"count": 1, "seconds": 30.0}},
+        )
+
+    def test_sleep_poll_uses_duration_ms_and_falls_back_to_the_gap(self):
+        session, _, markdown = self.digest(
+            [
+                user(0),
+                assistant(
+                    1.0,
+                    [
+                        call("c1", "bash", {"command": "sleep 5"}),  # by its command
+                        call("c2", "bash", {"command": "sleep 1"}),  # short, and quick
+                        call("c3", "bash", {"command": "echo hi"}),  # 12 s by the gap
+                        call("c4", "bash", {"command": "echo hi"}),  # 10.5 s by duration_ms
+                        call("c5", "bash", {"command": "echo hi"}),  # 1.5 s by duration_ms
+                        call("c6", "read", {"path": "/a"}),  # slow, but not bash
+                        call("c7", "bash", {"command": "usleep 500"}),  # not `sleep N`
+                    ],
+                ),
+                tool_result(6.0, "c1"),
+                tool_result(4.0, "c2"),
+                tool_result(13.0, "c3"),
+                tool_result(2.0, "c4", duration_ms=10500),
+                tool_result(12.0, "c5", duration_ms=1500),
+                tool_result(40.0, "c6"),
+                tool_result(2.0, "c7"),
+            ]
+        )
+        self.assertEqual(session["time"]["sleep_poll"], {"count": 3, "seconds": 27.5})
+        self.assertIn("sleep-poll 3 calls 27.5s", markdown)
+
+    def test_a_request_is_measured_from_a_user_tool_or_compaction_entry(self):
+        session, _, _ = self.digest(
+            [
+                user(0),
+                assistant(1.0, [call("c1", "read", {"path": "/a"})]),
+                tool_result(2.0, "c1"),
+                {
+                    "type": "compaction",
+                    "id": "c",
+                    "timestamp": at(5.0),
+                    "summary": "s",
+                    "firstKeptId": "a",
+                },
+                assistant(6.5, content="summarised"),
+                # Two assistant entries in a row: no request to time.
+                assistant(8.0, content="again"),
+            ]
+        )
+        # 0 -> 1, then 5 -> 6.5. The batch ran 1 -> 2.
+        self.assertEqual(session["time"]["request_s"], 2.5)
+        self.assertEqual(session["time"]["tool_s"], 1.0)
+
+    def test_server_figures_need_timings_and_the_aggregate_weights_them(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            cached = {"prompt_ms": 1000.0, "predicted_ms": 250.0, "cache_n": 900, "prompt_n": 100}
+            cold = {"prompt_ms": 3000.0, "predicted_ms": 750.0, "cache_n": 0, "prompt_n": 300}
+            write_session(tmp, "20261126-120000", "aaaaaaaa-0000-1111-2222-333344445555",
+                          [user(0), assistant(1.0, timings=cached, content="a")])
+            write_session(tmp, "20261126-120001", "bbbbbbbb-0000-1111-2222-333344445555",
+                          [user(0), assistant(1.0, timings=cold, content="b")])
+            write_session(tmp, "20261126-120002", "cccccccc-0000-1111-2222-333344445555",
+                          [user(0), assistant(1.0, content="c")])
+            code, out = run_main(["--sessions-dir", str(tmp), "--json"])
+            self.assertEqual(code, 0)
+            payload = json.loads(out)
+            by_id = {s["session_id"][:8]: s["time"] for s in payload["sessions"]}
+            # A provider that reports no timings leaves the three keys out.
+            self.assertEqual(
+                set(by_id["cccccccc"]), {"request_s", "tool_s", "sleep_poll"}
+            )
+            # A session whose prompt was not cached: a zero share.
+            self.assertEqual(by_id["bbbbbbbb"]["cache_pct"], 0.0)
+            aggregate = payload["aggregate"]
+            self.assertEqual(aggregate["total_prefill_s"], 4.0)
+            self.assertEqual(aggregate["total_decode_s"], 1.0)
+            # 900 cached of (900 + 100) + (0 + 300) processed: not the
+            # mean of the two sessions' shares.
+            self.assertEqual(aggregate["cache_pct"], 69.2)
+
+    def test_timings_without_prompt_tokens_give_a_zero_cache_share(self):
+        session, aggregate, _ = self.digest(
+            [user(0), assistant(1.0, timings={"predicted_ms": 10.0}, content="a")]
+        )
+        self.assertEqual(session["time"]["prefill_s"], 0.0)
+        self.assertEqual(session["time"]["decode_s"], 0.01)
+        self.assertEqual(session["time"]["cache_pct"], 0.0)
+        self.assertEqual(aggregate["cache_pct"], 0.0)
+
+    def test_entries_without_timestamps_add_no_time_and_no_bullet(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            simple_session(tmp, "20261126-120000", "dddddddd-0000-1111-2222-333344445555")
+            code, out = run_main(["--sessions-dir", str(tmp), "--json"])
+            self.assertEqual(code, 0)
+            payload = json.loads(out)
+            self.assertEqual(payload["sessions"][0]["time"], NO_TIME)
+            self.assertEqual(payload["aggregate"]["total_request_s"], 0.0)
+            self.assertEqual(payload["aggregate"]["total_sleep_poll"], {"count": 0, "seconds": 0.0})
+            self.assertNotIn("total_prefill_s", payload["aggregate"])
+            code, markdown = run_main(["--sessions-dir", str(tmp)])
+            self.assertEqual(code, 0)
+            self.assertNotIn("Time:", markdown)
+
+    def test_timestamps_parse_to_nanoseconds(self):
+        epoch = calendar.timegm((2026, 11, 26, 10, 0, 0)) * 10**9
+        parse = session_digest.parse_timestamp_ns
+        self.assertEqual(parse("2026-11-26T10:00:00Z"), epoch)
+        # gg trims trailing zeros, so the fraction has 0 to 9 digits.
+        self.assertEqual(parse("2026-11-26T10:00:00.123456789Z"), epoch + 123456789)
+        self.assertEqual(parse("2026-11-26T10:00:00.12345678Z"), epoch + 123456780)
+        self.assertEqual(parse("2026-11-26T10:00:00.5Z"), epoch + 500000000)
+        self.assertEqual(parse("2026-11-26T21:00:00+11:00"), epoch)
+        self.assertEqual(parse("2026-11-26 09:00:00-01:00"), epoch)
+        for bad in (None, 17, "", "yesterday", "2026-02-30T10:00:00Z", "2026-11-26T10:00:00"):
+            self.assertIsNone(parse(bad), bad)
+
+    def test_markdown_time_bullet_leaves_out_what_is_absent(self):
+        _, _, markdown = self.digest([user(0), assistant(1.3, content="done")])
+        self.assertIn("- Time: request 1.3s, tools 0.0s", markdown)
+        self.assertNotIn("sleep-poll", markdown)
+        self.assertNotIn("prefill", markdown)
+
+    def test_numbers_that_are_not_finite_read_as_absent(self):
+        # Python's parser accepts NaN and Infinity; neither may reach a sum.
+        self.assertFalse(session_digest.is_number(float("nan")))
+        self.assertFalse(session_digest.is_number(float("inf")))
+        self.assertFalse(session_digest.is_number(True))
+        time = session_digest.TimeBreakdown()
+        time.add_timings(json.loads('{"prompt_ms": NaN, "predicted_ms": Infinity, "cache_n": 300}'))
+        self.assertEqual(
+            time.as_dict(),
+            {
+                "request_s": 0.0,
+                "tool_s": 0.0,
+                "sleep_poll": {"count": 0, "seconds": 0.0},
+                "prefill_s": 0.0,
+                "decode_s": 0.0,
+                "cache_pct": 100.0,
+            },
+        )
+        # A duration that is not a number falls back to the gap.
+        asked = {"name": "bash", "args": {"command": "echo hi"}, "asked_at_ns": 0}
+        time.add_tool_result(asked, json.loads('{"duration_ms": NaN}'), 12_000_000_000)
+        self.assertEqual(time.as_dict()["sleep_poll"], {"count": 1, "seconds": 12.0})
 
 
 if __name__ == "__main__":

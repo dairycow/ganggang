@@ -317,6 +317,8 @@ fn to_wire_with_replay_reasoning_populates_assistant_reasoning_content() {
                 usage: None,
                 is_error: false,
                 reasoning: Some("thought".into()),
+                timings: None,
+                duration_ms: None,
             },
         },
         Entry::Message {
@@ -331,6 +333,8 @@ fn to_wire_with_replay_reasoning_populates_assistant_reasoning_content() {
                 usage: None,
                 is_error: false,
                 reasoning: None,
+                timings: None,
+                duration_ms: None,
             },
         },
     ];
@@ -353,6 +357,8 @@ fn to_wire_with_turn_scoped_replay_keeps_only_current_turn_reasoning() {
         usage: None,
         is_error: false,
         reasoning: reasoning.map(String::from),
+        timings: None,
+        duration_ms: None,
     };
     let entries = vec![
         Entry::Message {
@@ -416,6 +422,8 @@ fn compaction_boundary_on_assistant_pins_original_user_request() {
                 usage: None,
                 is_error: false,
                 reasoning: None,
+                timings: None,
+                duration_ms: None,
             },
         },
         Entry::Message {
@@ -430,6 +438,8 @@ fn compaction_boundary_on_assistant_pins_original_user_request() {
                 usage: None,
                 is_error: false,
                 reasoning: None,
+                timings: None,
+                duration_ms: None,
             },
         },
         Entry::Message {
@@ -444,6 +454,8 @@ fn compaction_boundary_on_assistant_pins_original_user_request() {
                 usage: None,
                 is_error: false,
                 reasoning: Some("keep-me".into()),
+                timings: None,
+                duration_ms: None,
             },
         },
         Entry::Compaction {
@@ -480,6 +492,8 @@ fn thinking_pct_prefers_usage_reasoning_tokens_then_char_ratio() {
         }),
         is_error: false,
         reasoning: Some("x".into()),
+        timings: None,
+        duration_ms: None,
     };
     assert_eq!(thinking_pct(&m1), Some(75));
 
@@ -491,6 +505,8 @@ fn thinking_pct_prefers_usage_reasoning_tokens_then_char_ratio() {
         usage: None,
         is_error: false,
         reasoning: Some("123456".into()),
+        timings: None,
+        duration_ms: None,
     };
     assert_eq!(thinking_pct(&m2), Some(60));
 
@@ -508,6 +524,8 @@ fn thinking_pct_prefers_usage_reasoning_tokens_then_char_ratio() {
         }),
         is_error: false,
         reasoning: Some("123456".into()),
+        timings: None,
+        duration_ms: None,
     };
     assert_eq!(thinking_pct(&m3), Some(60));
 }
@@ -522,6 +540,8 @@ fn notices_ride_the_last_noticeable_entry_across_normal_and_compacted_histories(
         usage: None,
         is_error: false,
         reasoning: None,
+        timings: None,
+        duration_ms: None,
     };
     let entry = |id: &str, role: Role, content: Option<&str>| Entry::Message {
         id: id.into(),

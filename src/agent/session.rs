@@ -4,7 +4,9 @@
 //! stay loose. These domain types are the internal source of truth and stay
 //! strict: roles are an enum, tool arguments are parsed JSON. All conversion
 //! happens in [`to_wire`] / [`from_response`] (M2.3) so provider-shape
-//! knowledge never spreads past this module.
+//! knowledge never spreads past this module. The one deliberate exception
+//! is [`Message::timings`], which keeps the wire `Timings` as the server
+//! sent them, for the session file alone.
 
 use std::collections::HashMap;
 
@@ -14,7 +16,7 @@ use serde_json::Value;
 
 pub mod io;
 
-use crate::llm::types::{ChatMessage, ChatResponse, ToolCall as WireToolCall};
+use crate::llm::types::{ChatMessage, ChatResponse, Timings, ToolCall as WireToolCall};
 
 /// One entry in a session file. `parentId` chains entries linearly today;
 /// the field exists from day one so tree navigation can be added later
@@ -60,6 +62,20 @@ pub struct Message {
     /// [`ReplayReasoning`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning: Option<String>,
+    /// Inference timings the server reported for this assistant turn
+    /// (`timings` on the response), kept as the wire type so the session
+    /// line carries the server's numbers as it sent them. A local Strata
+    /// server reports them; a provider that reports none leaves the key
+    /// absent. Never sent back to the server: [`to_wire`] does not read it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timings: Option<Timings>,
+    /// Wall-clock milliseconds of the tool call this result answers. Set
+    /// whenever the tool ran, including a run the user's stop request cut
+    /// short. A call answered without running (denied by a `pre_tool`
+    /// hook, aborted before execution, an unknown tool, invalid arguments)
+    /// leaves it absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
 }
 
 /// Domain role. The file format keeps `tool_result` distinct from the
@@ -471,6 +487,8 @@ pub fn from_response(resp: ChatResponse) -> anyhow::Result<(Message, Vec<String>
             .reasoning_content
             .or(wire.reasoning)
             .filter(|r| !r.is_empty()),
+        timings: resp.timings,
+        duration_ms: None,
     };
     Ok((message, warnings))
 }
