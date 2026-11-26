@@ -27,6 +27,14 @@ report. Leave the change uncommitted.
 6. **Report.** Write the hypothesis file (below), then end your reply with the
    two closing lines.
 
+## Pace
+
+You have about half an hour, and on a long context every turn is slow. Decide
+within your first eight tool calls. Read only the files you will change and
+their immediate neighbours; use `grep` and `outline` before a full read. Make
+the smallest change that tests the hypothesis: a first version that lands
+beats a complete one that never does. Run the four checks once, at the end.
+
 ## The metric
 
 The score is model-seconds per suite pass, estimated from counts because counts

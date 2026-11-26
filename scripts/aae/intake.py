@@ -8,7 +8,8 @@ commit:
 - protected paths are untouched (the benchmark, the build files, the loop);
 - no test or assertion line was removed;
 - no ``unwrap()``/``expect()`` was added outside test code;
-- no file is pushed past 300 non-test lines (a file already over may not grow);
+- no file is pushed past 400 non-test lines (past 300 is a warning, as AGENTS.md
+  asks for about 300);
 - the hypothesis file names the hypothesis, class, prediction, evidence and risk.
 
 On success it prints one JSON object with the hypothesis fields. Otherwise it
@@ -41,7 +42,8 @@ CLASSES = {
     "design": "design", "p": "design", "cleanup": "design",
 }
 REQUIRED = ("hypothesis", "class", "prediction", "evidence", "risk")
-MAX_LINES = 300
+MAX_LINES = 300   # AGENTS.md asks for about this many: past it, a warning
+HARD_LINES = 400  # past this, rejected
 
 
 def fail(message: str) -> None:
@@ -165,8 +167,8 @@ def run(root: Path, ref: str, hypothesis: Path) -> dict:
         now = non_test_lines((root / name).read_text(encoding="utf-8", errors="replace").splitlines()) if (root / name).is_file() else 0
         shown = subprocess.run(["git", "-C", str(root), "show", f"{ref}:{name}"], capture_output=True, text=True, check=False).stdout
         before = non_test_lines(shown.splitlines()) if shown else 0
-        if now > MAX_LINES and before <= MAX_LINES:
-            fail(f"{name} is pushed to {now} non-test lines (AGENTS.md: modules about 300 lines)")
+        if now > HARD_LINES and before <= HARD_LINES:
+            fail(f"{name} is pushed to {now} non-test lines (AGENTS.md asks for about 300)")
         if now > MAX_LINES and now > before:
             warnings.append(f"{name} grew to {now} non-test lines (was {before})")
 

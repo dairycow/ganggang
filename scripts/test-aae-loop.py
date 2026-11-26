@@ -251,12 +251,16 @@ class IntakeTest(unittest.TestCase):
 
     def test_file_pushed_past_300_lines_fails_and_an_oversize_file_only_warns(self):
         body = "pub fn a() -> u32 {\n    1\n}\n"
-        padded = body + "\n" + "\n".join(f"// line {n}" for n in range(296)) + "\n"
-        (self.tmp / "src" / "lib.rs").write_text(padded + "// one more\n", encoding="utf-8")
+        padded = body + "\n" + "\n".join(f"// line {n}" for n in range(320)) + "\n"
+        (self.tmp / "src" / "lib.rs").write_text(padded, encoding="utf-8")
         self.hypothesis()
         proc = self.intake()
+        self.assertEqual(proc.returncode, 0, proc.stdout)
+        self.assertTrue(any("src/lib.rs is" in w and "non-test lines" in w for w in json.loads(proc.stdout)["warnings"]))
+        (self.tmp / "src" / "lib.rs").write_text(body + "\n" + "\n".join(f"// line {n}" for n in range(400)) + "\n", encoding="utf-8")
+        proc = self.intake()
         self.assertEqual(proc.returncode, 1)
-        self.assertIn("pushed to", proc.stdout)
+        self.assertRegex(proc.stdout, r"pushed to 4[0-9][0-9] non-test lines")
         (self.tmp / "src" / "big.rs").write_text(body + "\n" + "\n".join(f"// line {n}" for n in range(310)) + "\n", encoding="utf-8")
         git(self.tmp, "add", "-A")
         git(self.tmp, "commit", "-q", "-m", "big")

@@ -30,7 +30,9 @@ PY() { python3 "$AAE/$1.py" "${@:2}"; }
 
 BUDGET="8h"; TAG=""; SESSION_DIR=""; ROOT=""; ALLOW_MAIN=0; RESUME=0; DRY_RUN=0; SETUP_ONLY=0; RESTART_CLOCK=0
 EDITOR_PROVIDER="glm-coding-plan"; EDITOR_MODEL="glm-5.4"; EDITOR_GG="gg"
-EDITOR_TIMEOUT=1500; MAX_TURNS=60; EDITOR_BASH_TIMEOUT=1200; REVIEW_TIMEOUT=1500
+EDITOR_TIMEOUT=1800; MAX_TURNS=60; EDITOR_BASH_TIMEOUT=1200; REVIEW_TIMEOUT=1500
+# A run that is cut off continues on its own session, with shrinking caps.
+CONT_TIMEOUTS=(1200 900)
 ENDPOINT="chutes"; ENDPOINT_MODEL=""; LATENCY=""
 COMPARES=(); COMPARE_LATENCY=()
 REPS=5; BASELINE_REPS=6; CONCURRENCY=3; MAX_TOKENS=60000000; CLOSE_RESERVE="75m"; PAIRS=3
@@ -89,7 +91,8 @@ Options:
   --editor-provider P --editor-model M --editor-gg PATH
                          The headless gg that edits (default: gg on PATH,
                          glm-coding-plan, glm-5.4)
-  --editor-timeout SECS  Hard stop for one editor run (default: 1500)
+  --editor-timeout SECS  Hard stop for the editor's first run (default: 1800); a run
+                         that is cut off continues on its own session, twice
   --max-turns N          Turn cap for one editor run (default: 60)
   --email-to ADDR        Send the final report there, from the personal gmail
   --no-email             Never send
@@ -391,6 +394,29 @@ save_session() {
 }
 
 # --- setup --------------------------------------------------------------------
+write_continuation_prompt() {
+  local path="$SESSION_DIR/editor/continue.md"
+  [[ -s "$path" ]] && return 0
+  cat > "$path" <<'EOF'
+Your previous run ended before the experiment was finished: it ran out of
+time, or a response was cut off. Do not start over. This session already
+holds everything you read and decided.
+
+Finish now, in at most 15 tool calls:
+
+1. If you have not settled on a change, settle on the smallest useful one now.
+2. Complete that change. Keep it minimal and refactor nothing else.
+3. Write `AAE-HYPOTHESIS.md` in the repository root with the five headings
+   (Hypothesis, Class, Prediction, Evidence, Risk).
+4. From the repository root run `cargo fmt --all`, `cargo test`,
+   `cargo clippy --all-targets -- -D warnings` and `scripts/sync-docs.sh`, and
+   fix what they report.
+5. End with the SUMMARY and REFLECTION lines.
+
+Leave the change uncommitted and run no git command that changes state.
+EOF
+}
+
 setup() {
   local i
   log "setup: building the baseline binary"
@@ -560,8 +586,20 @@ run_experiment() {
     --exp "$EXP" --program "$PROGRAM" --backlog "$SESSION_DIR/backlog.md" \
     --remaining "$(fmt_dur "$(remaining)")" --latency "$LATENCY" ${assigned:+--assigned "$assigned"} > "$prompt"
   log "experiment $NNN: editor ($etime s cap)${assigned:+, assigned}"
+  local rc=0 cap pass
   run_editor "$prompt" "$esess" "$etime" "$SESSION_DIR/editor/$NNN.out" "$SESSION_DIR/editor/$NNN.err" "$SESSION_DIR/editor/$NNN.rc" \
-    || log "the editor exited with status $? (a non-zero status is tolerated)"
+    || rc=$?
+  # An editor that was cut off, or that stopped without a hypothesis, keeps
+  # its session and what it learned: it is asked to finish, not to start over.
+  pass=0
+  for cap in "${CONT_TIMEOUTS[@]}"; do
+    if [[ -s "$hyp" && $rc -ne 124 ]]; then break; fi
+    pass=$((pass + 1))
+    log "experiment $NNN: editor run $((pass + 1)) on the same session ($cap s cap)"
+    rc=0
+    run_editor "$SESSION_DIR/editor/continue.md" "$esess" "$cap" "$SESSION_DIR/editor/$NNN.out.$pass" \
+      "$SESSION_DIR/editor/$NNN.err.$pass" "$SESSION_DIR/editor/$NNN.rc.$pass" || rc=$?
+  done
   mkdir -p "$expdir"
   PY state extract --session-file "$esess" > "$expdir/closing.json" 2>/dev/null || echo '{"summary": "", "reflection": ""}' > "$expdir/closing.json"
   summary=$(field "$expdir/closing.json" summary)
@@ -845,6 +883,7 @@ guarded_body() {
   run_experiment
 }
 
+write_continuation_prompt
 resolve_endpoint
 PRI_URL="$EP_URL"; PRI_MODEL="$EP_MODEL"; PRI_CTX="$EP_CTX"; PRI_KEY="$EP_KEY"; PRI_MAXTOK="$EP_MAXTOK"
 if [[ "$DRY_RUN" -eq 1 ]]; then

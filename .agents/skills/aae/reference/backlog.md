@@ -13,7 +13,10 @@ ticks off what a kept experiment closes.
   poll it: about 260 minutes, 78% of all bash time. Prediction: a way to start
   a job, wait for it and read its output removes the polling turns. Task S1
   goes from three or more turns to one or two, and its wall time drops by
-  about half.
+  about half. Smallest first, in one experiment: an optional parameter on
+  `bash` that starts the command detached and answers with a job id and its
+  output file, and one that waits for a job id and answers with its output.
+  Anything more is a later experiment.
 - [ ] **B2 Richer tool results that pre-empt the next call.** Evidence: 48% of
   reads are followed by another read and 42% of reads re-read a path already
   seen; one request has a fixed cost of about `a` seconds on the benchmark
@@ -43,6 +46,14 @@ ticks off what a kept experiment closes.
   not found", "found 2 times") cost a full round trip each in the sessions.
   Prediction: an edit that fails on whitespace or uniqueness returns the
   nearest matches, so the retry lands in one turn.
+
+- [ ] **B8 A turn that spent its whole budget on thinking must not end the
+  run.** Evidence: in four of six unattended editor runs tonight one response
+  hit `max_tokens` with nothing but reasoning, and gg stopped the run
+  ("stopping instead of continuing"), losing the work in progress. Prediction:
+  asking again until an answer arrives, or continuing with a short
+  instruction, turns those dead ends into finished runs; a scripted stream
+  pins it in unit tests.
 
 ## Deterministic
 
