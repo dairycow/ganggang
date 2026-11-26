@@ -122,6 +122,14 @@ class DecideTest(unittest.TestCase):
                      "--cand", write_records(self.tmp / "c.jsonl", [record(turns=(9, 12, 10))]))
         self.assertTrue(json.loads(two.stdout)["drift"])
 
+    def test_health_flags_a_pass_that_did_no_work(self):
+        dead = write_records(self.tmp / "dead.jsonl", [{**record(), "passed": 0, "total_gen_tok": 0, "total_sum_prompt": 0}])
+        out = json.loads(module("decide", "health", dead).stdout)
+        self.assertEqual((out["ok"], out["reason"]), (False, "0/3 passed, 0 tokens"))
+        alive = write_records(self.tmp / "alive.jsonl", [record()])
+        self.assertTrue(json.loads(module("decide", "health", alive).stdout)["ok"])
+        self.assertFalse(json.loads(module("decide", "health", write_records(self.tmp / "empty.jsonl", [])).stdout)["ok"])
+
     def test_latency_spec_is_validated(self):
         proc = module("decide", "score", "--latency", "1,2", write_records(self.tmp / "b.jsonl", [record()]))
         self.assertNotEqual(proc.returncode, 0)
@@ -591,6 +599,30 @@ class LoopEndToEndTest(unittest.TestCase):
         proc = self.run_phase(repo, args, env, "--resume", "--iterations", "2", "--fresh-clock")
         self.assertIn("resuming speed-", proc.stdout)
         self.assert_keep_then_discard(proc, repo, session)
+
+    def test_setup_refuses_a_baseline_that_passes_nothing(self):
+        """A benchmark that cannot authenticate must stop the night, not feed it a void."""
+        repo, session, args, env = self.rig()
+        dead = Path(env["STUB_DIR"]) / "dead.sh"
+        dead.write_text(
+            "#!/usr/bin/env bash\n"
+            'python3 - "$EVAL_OUT" <<\'PY2\'\n'
+            "import json, sys\n"
+            'with open(sys.argv[1], "a") as fh:\n'
+            '    fh.write(json.dumps({"passed": 0, "total": 3, "total_gen_tok": 0, "total_sum_prompt": 0, "results": []}) + "\\n")\n'
+            "PY2\n",
+            encoding="utf-8",
+        )
+        dead.chmod(0o755)
+        args = [arg for arg in args]
+        args[args.index("--eval-script") + 1] = dead
+        proc = subprocess.run(
+            ["bash", str(repo / "scripts" / "aae-loop.sh"), *(str(arg) for arg in (*args, "--setup-only"))],
+            capture_output=True, text=True, env={**os.environ, **env},
+        )
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("did no useful work on the first baseline pass (0/3 passed, 0 tokens)", proc.stderr)
+        self.assertFalse((session / "report" / "aa.json").exists())
 
     def test_resume_refuses_a_missing_session(self):
         tmp = Path(tempfile.mkdtemp())

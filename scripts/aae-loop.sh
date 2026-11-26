@@ -217,6 +217,9 @@ resolve_endpoint() {
   local line
   line=$(PY state endpoint --name "$ENDPOINT" ${ENDPOINT_MODEL:+--model "$ENDPOINT_MODEL"}) || exit 1
   IFS=$'\t' read -r EP_URL EP_MODEL EP_CTX EP_MAXTOK <<< "$line"
+  # The key goes into the environment of the eval's gg processes only: never
+  # into a file, a log or the editor's prompt.
+  EP_KEY=$(PY state endpoint-key --name "$ENDPOINT") || EP_KEY=""
   EP_LABEL="$ENDPOINT"
   if [[ -z "$LATENCY" ]]; then
   LATENCY=$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import decide; print(",".join(map(str, decide.PRESETS[decide.preset_name(sys.argv[2])])))' "$AAE" "$ENDPOINT")
@@ -377,6 +380,7 @@ setup() {
     over_budget && { log "token cap reached during the baseline"; break; }
     log "baseline core pass $i/$BASELINE_REPS"
     run_pass baseline core "$SESSION_DIR/eval/baseline-core.jsonl" || die "baseline pass $i crashed"
+    if [[ $i -eq 1 ]]; then refuse_dead_benchmark "$SESSION_DIR/eval/baseline-core.jsonl"; fi
   done
   run_pass baseline heldout "$SESSION_DIR/eval/baseline-heldout.jsonl" || log "WARN: the baseline heldout pass crashed"
   run_pass baseline private "$SESSION_DIR/eval/baseline-private.jsonl" || log "WARN: the baseline private pass crashed"
@@ -409,6 +413,16 @@ setup() {
     done
   done
   use_primary
+}
+
+refuse_dead_benchmark() {  # eval file
+  # A baseline in which nothing passes measures nothing: every later verdict
+  # would be a comparison with a void. Stop here, before the night is spent.
+  local health
+  health=$(PY decide health "$1")
+  if [[ "$(printf '%s' "$health" | PY state field --file - ok)" != true ]]; then
+    die "the benchmark endpoint did no useful work on the first baseline pass ($(printf '%s' "$health" | PY state field --file - reason)); check its key and URL, then see $SESSION_DIR/logs/eval-baseline-core-*.log"
+  fi
 }
 
 # --- one experiment -----------------------------------------------------------

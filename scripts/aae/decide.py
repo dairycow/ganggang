@@ -23,7 +23,7 @@ score over the summed baseline score and ``win_rate`` the share of tasks
 where the candidate is cheaper. The pass rate has to hold first; then the
 verdict is ``keep``, ``discard`` or ``inconclusive``.
 
-Subcommands: ``score``, ``decide``, ``aa``, ``canary``. See
+Subcommands: ``score``, ``decide``, ``aa``, ``canary``, ``health``. See
 ``scripts/test-aae-loop.py``.
 """
 
@@ -327,6 +327,23 @@ def cmd_canary(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_health(args: argparse.Namespace) -> int:
+    """Whether the newest pass of a file did real work: something passed and tokens were counted."""
+    records = load_records(args.records)
+    newest = records[-1] if records else {}
+    passed = int(newest.get("passed") or 0)
+    total = int(newest.get("total") or 0)
+    tokens = int(newest.get("total_gen_tok") or 0) + int(newest.get("total_sum_prompt") or 0)
+    if not records:
+        reason = "no record was written"
+    elif passed == 0 or tokens == 0:
+        reason = f"{passed}/{total} passed, {tokens} tokens"
+    else:
+        reason = f"{passed}/{total} passed, {tokens} tokens"
+    emit({"ok": bool(records) and passed > 0 and tokens > 0, "passed": passed, "total": total, "tokens": tokens, "reason": reason})
+    return 0
+
+
 def parse_args(argv=None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     commands = parser.add_subparsers(dest="command", required=True)
@@ -357,6 +374,9 @@ def parse_args(argv=None) -> argparse.Namespace:
     canary.add_argument("--gen-slack", type=float, default=0.5)
     canary.add_argument("--drift-tasks", type=int, default=2)
 
+    health = add("health", "Whether the newest pass did real work")
+    health.add_argument("records", nargs="+")
+
     aa = add("aa", "Baseline against itself: the noise band")
     aa.add_argument("records", nargs="+")
     aa.add_argument("--max-ratio", type=float, default=0.92)
@@ -368,7 +388,8 @@ def parse_args(argv=None) -> argparse.Namespace:
 
 def main(argv=None) -> int:
     args = parse_args(argv)
-    return {"score": cmd_score, "decide": cmd_decide, "aa": cmd_aa, "canary": cmd_canary}[args.command](args)
+    handlers = {"score": cmd_score, "decide": cmd_decide, "aa": cmd_aa, "canary": cmd_canary, "health": cmd_health}
+    return handlers[args.command](args)
 
 
 if __name__ == "__main__":
