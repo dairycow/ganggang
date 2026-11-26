@@ -1,16 +1,25 @@
 #!/usr/bin/env bash
-# Local-compute eval suite: runs deterministic tasks against a live Strata
-# server in isolated temp workspaces and reports functional pass/fail plus
-# tool-discipline & token-efficiency metrics.
+# Eval suite: runs deterministic tasks against a live model endpoint in
+# isolated temp workspaces and reports functional pass/fail plus
+# tool-discipline, token-efficiency and timing metrics.
 #
-# Suites: core (T1 to T9), heldout (H1 to H3), all (both).
+# Suites: core (T1 to T9 and the speed tasks S1 to S4), heldout (H1 to H3),
+# private and marathon (EVAL_PRIVATE_TASKS), all (core and heldout).
 # Sessions land in $SCRATCH by default; set EVAL_SESSIONS_DIR to persist
 # them (and record "session_file" per task) across the scratch cleanup.
+#
+# The endpoint is a local Strata server by default: its model and context
+# window are read from /health. EVAL_MAX_CONTEXT names both up front instead
+# (a cloud endpoint): pass EVAL_MODEL, EVAL_MAX_CONTEXT and the key in
+# GG_API_KEY, which the gg processes inherit.
 #
 # Usage:
 #   scripts/eval.sh
 #   EVAL_SUITE=heldout GG_BIN=./target/release/gg EVAL_OUT=/tmp/eval.jsonl scripts/eval.sh
+#   EVAL_CONCURRENCY=3 EVAL_MAX_CONTEXT=262144 EVAL_MODEL=m EVAL_OUT=/tmp/e.jsonl scripts/eval.sh
 #
+# EVAL_CONCURRENCY runs that many tasks at once (default 1). Tasks flagged
+# solo always run alone, before the rest. EVAL_ONLY=NAME,NAME runs a subset.
 # EVAL_ROOT is internal: improve-loop.sh sets it when running a pristine copy
 # of this script, so ROOT still names the candidate repository.
 set -euo pipefail
@@ -28,9 +37,19 @@ GG_ARGS="${GG_ARGS:-}"
 EVAL_OUT="${EVAL_OUT:-}"
 EVAL_SUITE="${EVAL_SUITE:-core}"
 EVAL_SESSIONS_DIR="${EVAL_SESSIONS_DIR:-}"
+EVAL_CONCURRENCY="${EVAL_CONCURRENCY:-1}"
+EVAL_PRIVATE_TASKS="${EVAL_PRIVATE_TASKS:-}"
+EVAL_ONLY="${EVAL_ONLY:-}"
+EVAL_MAX_TOKENS="${EVAL_MAX_TOKENS:-0}"
+EVAL_MAX_CONTEXT="${EVAL_MAX_CONTEXT:-0}"
 
-if [[ "$EVAL_SUITE" != "core" && "$EVAL_SUITE" != "heldout" && "$EVAL_SUITE" != "all" ]]; then
-  echo "FAIL: EVAL_SUITE must be one of: core, heldout, all (got: $EVAL_SUITE)" >&2
+if [[ "$EVAL_SUITE" != "core" && "$EVAL_SUITE" != "heldout" && "$EVAL_SUITE" != "private" \
+      && "$EVAL_SUITE" != "marathon" && "$EVAL_SUITE" != "all" ]]; then
+  echo "FAIL: EVAL_SUITE must be one of: core, heldout, private, marathon, all (got: $EVAL_SUITE)" >&2
+  exit 1
+fi
+if ! [[ "$EVAL_CONCURRENCY" =~ ^[1-9][0-9]*$ ]]; then
+  echo "FAIL: EVAL_CONCURRENCY must be a positive integer (got: $EVAL_CONCURRENCY)" >&2
   exit 1
 fi
 
@@ -38,23 +57,30 @@ if [[ ! -x "$GG_BIN" ]]; then
   echo "FAIL: $GG_BIN not built (cargo build)" >&2
   exit 1
 fi
-GG_BIN=$(cd -- "$(dirname -- "$GG_BIN")" && pwd)/$(basename -- "$GG_BIN")
+GG_BIN=$(cd -- "$(dirname -- "$GG_BIN")" >/dev/null 2>&1 && pwd)/$(basename -- "$GG_BIN")
 
 if [[ -n "$EVAL_SESSIONS_DIR" ]]; then
   mkdir -p "$EVAL_SESSIONS_DIR"
-  EVAL_SESSIONS_DIR=$(cd -- "$EVAL_SESSIONS_DIR" && pwd)
+  EVAL_SESSIONS_DIR=$(cd -- "$EVAL_SESSIONS_DIR" >/dev/null 2>&1 && pwd)
 fi
 
 if [[ -n "$EVAL_OUT" ]]; then
   mkdir -p "$(dirname -- "$EVAL_OUT")"
-  EVAL_OUT=$(cd -- "$(dirname -- "$EVAL_OUT")" && pwd)/$(basename -- "$EVAL_OUT")
+  EVAL_OUT=$(cd -- "$(dirname -- "$EVAL_OUT")" >/dev/null 2>&1 && pwd)/$(basename -- "$EVAL_OUT")
 fi
 
 BASE_TRIMMED="${EVAL_BASE_URL%/}"
 ROOT_URL="${BASE_TRIMMED%/v1}"
 
 # Probe /health first, then fall back to /v1/models (llama-server returns
-# {"status":"ok"} on /health and lists the active model on /v1/models).
+# {"status":"ok"} on /health and lists the active model on /v1/models). A
+# caller that named the model and its window (EVAL_MAX_CONTEXT) needs neither:
+# a cloud endpoint has no /health.
+STRATA_MODEL=""; STRATA_MAX_CONTEXT=0
+if [[ "$EVAL_MAX_CONTEXT" =~ ^[1-9][0-9]*$ && -n "$EVAL_MODEL" ]]; then
+  STRATA_MODEL="$EVAL_MODEL"
+  STRATA_MAX_CONTEXT="$EVAL_MAX_CONTEXT"
+else
 HEALTH_JSON=$(curl -sf -m 5 "${ROOT_URL}/health" 2>/dev/null) || {
   echo "FAIL: server not answering on ${ROOT_URL}/health" >&2
   exit 1
@@ -127,6 +153,7 @@ PY
   exit 1
 }
 IFS=$'\t' read -r STRATA_MODEL STRATA_MAX_CONTEXT <<< "$HEALTH_PARSED"
+fi
 
 SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/gg-eval.XXXXXX")
 trap 'rm -rf "$SCRATCH"' EXIT
@@ -140,6 +167,12 @@ mkdir -p "$HOME_DIR/.gg"
   echo "base_url = \"$BASE_TRIMMED\""
   if [[ -n "$EVAL_MODEL" ]]; then
     echo "model = \"$EVAL_MODEL\""
+  fi
+  if [[ "$EVAL_MAX_CONTEXT" =~ ^[1-9][0-9]*$ ]]; then
+    echo "context_window = $EVAL_MAX_CONTEXT"
+  fi
+  if [[ "$EVAL_MAX_TOKENS" =~ ^[1-9][0-9]*$ ]]; then
+    echo "max_tokens = $EVAL_MAX_TOKENS"
   fi
 } > "$HOME_DIR/.gg/config.toml"
 
@@ -563,11 +596,278 @@ The first line of every `.rs` file under `src/` must be exactly:
 - Keep the rest of the file unchanged.
 EOF
 
+# --- Speed task S1: wait for a slow job (solo: it is the only task that must
+# run alone, so its wall time is not distorted by neighbours) ---
+S1="$SCRATCH/s1"
+mkdir -p "$S1"
+cat > "$S1/slow_job.sh" <<'EOF'
+#!/usr/bin/env bash
+# A stand-in for a build or a test run: staged output, about 45 seconds.
+for stage in compile link test package; do
+  printf '%s: started\n' "$stage"
+  sleep 11
+  printf '%s: done\n' "$stage"
+done
+echo "JOB-DONE-4137"
+EOF
+chmod +x "$S1/slow_job.sh"
+
+# --- Speed task S2: five small reads that belong in one turn ---
+S2="$SCRATCH/s2"
+mkdir -p "$S2/src"
+printf '%s\n' '/// Double the value.' 'pub fn alpha_value(x: i32) -> i32 {' '    x * 2' '}' > "$S2/src/alpha.rs"
+printf '%s\n' '/// Double the value and add one.' 'pub fn beta_value(x: i32) -> i32 {' '    x * 2 + 1' '}' > "$S2/src/beta.rs"
+printf '%s\n' '/// Shift the value up by four.' 'pub fn gamma_value(x: i32) -> i32 {' '    x + 4' '}' > "$S2/src/gamma.rs"
+printf '%s\n' '/// Triple the value and add one.' 'pub fn delta_value(x: i32) -> i32 {' '    x * 3 + 1' '}' > "$S2/src/delta.rs"
+printf '%s\n' '/// Multiply the value by five.' 'pub fn epsilon_value(x: i32) -> i32 {' '    x * 5' '}' > "$S2/src/epsilon.rs"
+
+# --- Speed task S3: three fixes, one verification run ---
+S3="$SCRATCH/s3"
+mkdir -p "$S3/src"
+cat > "$S3/Cargo.toml" <<'EOF'
+[package]
+name = "eval_fixes"
+version = "0.1.0"
+edition = "2024"
+EOF
+cat > "$S3/src/lib.rs" <<'EOF'
+pub mod money;
+pub mod text;
+pub mod units;
+
+#[cfg(test)]
+mod tests {
+    use super::{money, text, units};
+
+    #[test]
+    fn water_boils_at_100() {
+        assert_eq!(units::to_celsius(212), 100);
+    }
+
+    #[test]
+    fn freezing_point() {
+        assert_eq!(units::to_celsius(32), 0);
+    }
+
+    #[test]
+    fn shouting_is_loud() {
+        assert_eq!(text::shout("hey"), "HEY");
+    }
+
+    #[test]
+    fn tax_is_ten_percent() {
+        assert_eq!(money::with_tax(100), 110);
+    }
+
+    #[test]
+    fn zero_stays_zero() {
+        assert_eq!(money::with_tax(0), 0);
+    }
+
+    #[test]
+    fn length_is_kept() {
+        assert_eq!(text::length("abc"), 3);
+    }
+}
+EOF
+cat > "$S3/src/units.rs" <<'EOF'
+/// Convert Fahrenheit to Celsius with integer division.
+pub fn to_celsius(f: i32) -> i32 {
+    f - 32
+}
+EOF
+cat > "$S3/src/text.rs" <<'EOF'
+/// Uppercase the text.
+pub fn shout(text: &str) -> String {
+    text.to_string()
+}
+
+/// Count the characters.
+pub fn length(text: &str) -> usize {
+    text.chars().count()
+}
+EOF
+cat > "$S3/src/money.rs" <<'EOF'
+/// Add ten percent tax with integer division.
+pub fn with_tax(amount: i32) -> i32 {
+    amount
+}
+EOF
+
+# --- Speed task S4: a rename across five modules and their tests ---
+S4="$SCRATCH/s4"
+mkdir -p "$S4/src"
+cat > "$S4/Cargo.toml" <<'EOF'
+[package]
+name = "eval_rename_wide"
+version = "0.1.0"
+edition = "2024"
+EOF
+cat > "$S4/src/lib.rs" <<'EOF'
+//! A crate whose item loader is called from two modules and the tests.
+#![allow(dead_code)]
+
+pub mod archive;
+pub mod cache;
+pub mod render;
+pub mod search;
+
+use archive::Archive;
+
+/// Load the items from the archive, skipping the ones the cache already holds.
+pub fn fetch_items(archive: &Archive, skip: usize, take: usize) -> Vec<u32> {
+    archive
+        .rows()
+        .skip(skip)
+        .take(take)
+        .filter(|row| !cache::is_cached(*row))
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{archive, cache, fetch_items, render, search};
+
+    #[test]
+    fn loads_the_first_rows() {
+        let archive = archive::Archive::new(10);
+        assert_eq!(fetch_items(&archive, 0, 3), vec![1, 2, 3]);
+    }
+
+    #[test]
+    fn skips_cached_rows() {
+        let archive = archive::Archive::new(10);
+        cache::warm(&[4]);
+        assert_eq!(fetch_items(&archive, 0, 5), vec![1, 2, 3, 5]);
+    }
+
+    #[test]
+    fn renders_rows() {
+        let archive = archive::Archive::new(4);
+        assert_eq!(render::lines(&archive, 1, 2), vec!["row 2", "row 3"]);
+    }
+
+    #[test]
+    fn finds_a_row() {
+        let archive = archive::Archive::new(8);
+        assert_eq!(search::position(&archive, 0, 8, 6), Some(5));
+    }
+}
+EOF
+cat > "$S4/src/archive.rs" <<'EOF'
+//! An in-memory archive of numbered rows.
+pub struct Archive {
+    rows: Vec<u32>,
+}
+
+impl Archive {
+    pub fn new(count: u32) -> Self {
+        Self {
+            rows: (1..=count).collect(),
+        }
+    }
+
+    pub fn rows(&self) -> impl Iterator<Item = u32> + '_ {
+        self.rows.iter().copied()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Archive;
+
+    #[test]
+    fn rows_are_numbered() {
+        assert_eq!(Archive::new(3).rows().collect::<Vec<_>>(), vec![1, 2, 3]);
+    }
+}
+EOF
+cat > "$S4/src/cache.rs" <<'EOF'
+//! A tiny cache of row ids, local to the current thread.
+use std::cell::RefCell;
+
+thread_local! {
+    static CACHED: RefCell<Vec<u32>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Remember these rows as already loaded.
+pub fn warm(rows: &[u32]) {
+    CACHED.with_borrow_mut(|cached| cached.extend_from_slice(rows));
+}
+
+/// Whether the row is already loaded.
+pub fn is_cached(row: u32) -> bool {
+    CACHED.with_borrow(|cached| cached.contains(&row))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn warmed_rows_are_cached() {
+        super::warm(&[7]);
+        assert!(super::is_cached(7));
+        assert!(!super::is_cached(8));
+    }
+}
+EOF
+cat > "$S4/src/render.rs" <<'EOF'
+//! Format loaded items for the terminal.
+use crate::archive::Archive;
+use crate::fetch_items;
+
+/// One line per loaded item.
+pub fn lines(archive: &Archive, skip: usize, take: usize) -> Vec<String> {
+    fetch_items(archive, skip, take)
+        .iter()
+        .map(|row| format!("row {row}"))
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::archive::Archive;
+
+    #[test]
+    fn lines_use_the_row_value() {
+        let archive = Archive::new(2);
+        assert_eq!(super::lines(&archive, 0, 1), vec!["row 1"]);
+    }
+}
+EOF
+cat > "$S4/src/search.rs" <<'EOF'
+//! Find one loaded item by value.
+use crate::archive::Archive;
+use crate::fetch_items;
+
+/// The position of `wanted` among the loaded items.
+pub fn position(archive: &Archive, skip: usize, take: usize, wanted: u32) -> Option<usize> {
+    fetch_items(archive, skip, take)
+        .iter()
+        .position(|row| *row == wanted)
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::archive::Archive;
+
+    #[test]
+    fn missing_row_is_none() {
+        let archive = Archive::new(3);
+        assert_eq!(super::position(&archive, 0, 3, 9), None);
+    }
+}
+EOF
+
 python3 - "$ROOT" "$GG_BIN" "$HOME_DIR" "$EVAL_TIMEOUT" "$GG_ARGS" "$EVAL_OUT" "$SCRATCH" \
     "$T1" "$T2" "$T3" "$T4" "$T5" "$T6" "$T7" "$T8" "$T9" \
+    "$S1" "$S2" "$S3" "$S4" \
     "$H1" "$H2" "$H3" \
     "$STRATA_MODEL" "$STRATA_MAX_CONTEXT" "$EVAL_MAX_TURNS" "$BASE_TRIMMED" "$EVAL_LABEL" \
-    "$EVAL_SESSIONS_DIR" "$EVAL_SUITE" <<'PY'
+    "$EVAL_SESSIONS_DIR" "$EVAL_SUITE" "$EVAL_PRIVATE_TASKS" "$EVAL_CONCURRENCY" "$EVAL_ONLY" <<'PY'
+import calendar
+import concurrent.futures
+import glob
+import importlib.util
 import json, os, re, shlex, subprocess, sys, time
 
 # Variables a gg session's bash tool hands its commands (the nesting
@@ -601,6 +901,10 @@ NESTING_VARS = (
     t7,
     t8,
     t9,
+    s1,
+    s2,
+    s3,
+    s4,
     h1,
     h2,
     h3,
@@ -611,10 +915,15 @@ NESTING_VARS = (
     eval_label,
     sessions_dir,
     eval_suite,
+    private_tasks_path,
+    concurrency,
+    only,
 ) = sys.argv[1:]
 timeout_s = int(timeout_s)
 max_context = int(max_context)
 eval_max_turns = int(eval_max_turns)
+concurrency = int(concurrency)
+only = {name.strip() for name in only.split(",") if name.strip()}
 extra_args = shlex.split(gg_args)
 
 def rename_refactor_ok(cwd):
@@ -649,6 +958,69 @@ def header_tag_ok(cwd):
         if first != "//! Tag: GG-HELDOUT-42":
             return False
     return True
+
+
+def fixes_ok(ans, cwd):
+    """Cargo tests pass and the answer names the six tests that pass."""
+    if subprocess.run(
+        ["cargo", "test", "--quiet"], cwd=cwd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+    ).returncode != 0:
+        return False
+    return "6" in ans
+
+
+def rename_wide_ok(cwd):
+    """Cargo tests pass and the rename reached the definition and both callers."""
+    if subprocess.run(
+        ["cargo", "test", "--quiet"], cwd=cwd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+    ).returncode != 0:
+        return False
+    texts = {}
+    for path in glob.glob(os.path.join(cwd, "src", "*.rs")):
+        with open(path) as fh:
+            texts[os.path.basename(path)] = fh.read()
+    old_left = any("fetch_items" in text for text in texts.values())
+    renamed = all("load_items" in texts.get(name, "") for name in ("lib.rs", "render.rs", "search.rs"))
+    return not old_left and renamed
+
+
+def epoch(value):
+    """Seconds since the epoch for an RFC 3339 timestamp with nanoseconds."""
+    match = re.match(
+        r"(\d{4})-(\d\d)-(\d\d)T(\d\d):(\d\d):(\d\d)(?:\.(\d+))?(Z|[+-]\d\d:?\d\d)?$", value or ""
+    )
+    if not match:
+        return None
+    year, month, day, hour, minute, second, fraction, zone = match.groups()
+    seconds = calendar.timegm(
+        (int(year), int(month), int(day), int(hour), int(minute), int(second))
+    )
+    seconds += int((fraction or "0").ljust(9, "0")[:9]) / 1e9
+    if zone and zone != "Z":
+        offset = int(zone[1:3]) * 3600 + int(zone[-2:]) * 60
+        seconds -= offset if zone[0] == "+" else -offset
+    return seconds
+
+
+def private_module_tasks(path, scratch, marathon):
+    """The private tasks of one kind, each set up under its own scratch directory.
+
+    The module lists ``TASKS``: dicts with ``name``, ``setup(root)`` returning
+    the task directory, ``prompt``, ``check(answer, cwd)`` and ``marathon``.
+    """
+    if not path:
+        return []
+    spec = importlib.util.spec_from_file_location("eval_private_tasks", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    tasks = []
+    for task in module.TASKS:
+        if bool(task.get("marathon")) != marathon:
+            continue
+        name = task["name"]
+        cwd = task["setup"](os.path.join(scratch, "private", name))
+        tasks.append((name, cwd, task["prompt"], task["check"], task.get("flags", {})))
+    return tasks
 
 
 core_tasks = [
@@ -710,6 +1082,40 @@ core_tasks = [
         "A test in this Rust crate is failing because `calculate_discount` uses the wrong percentage (it should be 15%). Locate `calculate_discount`, fix it, and run `cargo test` to verify it passes.",
         lambda ans, cwd: subprocess.run(["cargo", "test", "--quiet"], cwd=cwd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0,
     ),
+    # Speed tasks: each one has room to get faster. S1 waits on a job longer
+    # than the bash timeout; S2 rewards one batched turn over five reads; S3
+    # and S4 are multi-step edits where every avoided round trip shows.
+    (
+        "S1_slow_job",
+        s1,
+        "Run ./slow_job.sh and reply with only the final DONE token it prints. It takes about 45 seconds.",
+        lambda ans, cwd: "JOB-DONE-4137" in ans,
+        {"solo": True},
+    ),
+    (
+        "S2_batch_read",
+        s2,
+        "Each file under src/ defines one `pub fn` that takes `x: i32`. Reply with the names of the functions "
+        "that return an even number for x = 10, one per line, nothing else.",
+        lambda ans, cwd: (
+            all(name in ans for name in ("alpha_value", "gamma_value", "epsilon_value"))
+            and not any(name in ans for name in ("beta_value", "delta_value"))
+        ),
+    ),
+    (
+        "S3_multi_edit_verify",
+        s3,
+        "Three tests in this Rust crate fail. Fix the functions under src/ and leave the tests alone, then run "
+        "`cargo test` once at the end and reply with just the number of tests that pass.",
+        fixes_ok,
+    ),
+    (
+        "S4_rename_wide",
+        s4,
+        "Rename the function `fetch_items` to `load_items` everywhere in this crate (definition, imports, call "
+        "sites and tests), then run `cargo test` and reply with just the number of tests that pass.",
+        lambda ans, cwd: rename_wide_ok(cwd) and "8" in ans,
+    ),
 ]
 
 heldout_tasks = [
@@ -746,11 +1152,26 @@ if eval_suite == "core":
     tasks = core_tasks
 elif eval_suite == "heldout":
     tasks = heldout_tasks
+elif eval_suite == "private":
+    tasks = private_module_tasks(private_tasks_path, scratch_dir, False)
+elif eval_suite == "marathon":
+    tasks = private_module_tasks(private_tasks_path, scratch_dir, True)
 else:
     tasks = core_tasks + heldout_tasks
+if only:
+    tasks = [task for task in tasks if task[0] in only]
+if not tasks:
+    print(f"FAIL: suite {eval_suite!r} has no task to run", file=sys.stderr)
+    sys.exit(2)
 
-results = []
-for name, cwd, prompt, check_fn in tasks:
+
+def is_solo(task):
+    """A solo task runs alone, so its wall time is not distorted by neighbours."""
+    return len(task) > 4 and bool(task[4].get("solo"))
+
+
+def run_task(task):
+    name, cwd, prompt, check_fn = task[:4]
     env = dict(os.environ, HOME=home_dir)
     for var in NESTING_VARS:
         env.pop(var, None)
@@ -799,6 +1220,8 @@ for name, cwd, prompt, check_fn in tasks:
     tools = {}
     answer_parts = []
     session_id = None
+    retry_warnings = 0
+    timeline = []
 
     for line in stdout.splitlines():
         try:
@@ -832,6 +1255,8 @@ for name, cwd, prompt, check_fn in tasks:
             message = ev.get("message", "")
             if "had no content" in message:
                 empty_trunc += 1
+            if "retry" in message.lower() or "429" in message:
+                retry_warnings += 1
         elif et == "tool_call_started":
             calls += 1
             tname = ev.get("name", "")
@@ -882,6 +1307,7 @@ for name, cwd, prompt, check_fn in tasks:
                     continue
                 m = se.get("message") or {}
                 role = m.get("role")
+                timeline.append((epoch(se.get("timestamp")), role, m))
                 u = m.get("usage") or {}
                 if role == "tool_result":
                     tool_bytes += len((m.get("content") or "").encode("utf-8"))
@@ -928,6 +1354,34 @@ for name, cwd, prompt, check_fn in tasks:
         think_pct = 100.0 * reason_chars / (reason_chars + out_chars)
     else:
         think_pct = 0.0
+    # Where the wall time went, from the entry timestamps: req_s sums the
+    # gaps that end at an assistant entry; tool_s is the time spent in tools.
+    # A call takes its recorded duration_ms when it has one, else its share of
+    # the batch gap. Gaps over an hour are a resumed session, not latency.
+    req_s = tool_s = batch_elapsed = 0.0
+    tool_time = {}
+    slow_calls = []
+    prev_t = prev_role = None
+    prev_calls = {}
+    for t, role, m in timeline:
+        if t is None or prev_t is None or (t - prev_t) >= 3600:
+            prev_t, prev_role = t, role
+            continue
+        if role == "assistant":
+            req_s += t - prev_t
+            prev_calls = {tc.get("id"): tc.get("name", "?") for tc in m.get("tool_calls") or []}
+            batch_elapsed = 0.0
+        elif role == "tool_result":
+            gap = t - prev_t if prev_role == "assistant" else 0.0
+            recorded = m.get("duration_ms") is not None
+            duration = m["duration_ms"] / 1000.0 if recorded else max(0.0, gap - batch_elapsed)
+            batch_elapsed = batch_elapsed + duration if recorded else gap
+            tool_name = prev_calls.get(m.get("tool_call_id"), "?")
+            tool_time[tool_name] = tool_time.get(tool_name, 0.0) + duration
+            tool_s += duration
+            if duration >= 5:
+                slow_calls.append(f"{tool_name}:{duration:.0f}s")
+        prev_t, prev_role = t, role
     result = {
         "task": name,
         "pass": ok,
@@ -958,24 +1412,42 @@ for name, cwd, prompt, check_fn in tasks:
         "draft_acc": draft_acc,
         "draft_acc_pct": draft_acc_pct,
         "tools": tools,
+        "req_s": round(req_s, 1),
+        "tool_s": round(tool_s, 1),
+        "tool_time": {key: round(value, 1) for key, value in sorted(tool_time.items())},
+        "slow_calls": slow_calls[:6],
+        "retry_warnings": retry_warnings,
     }
     if sessions_dir:
         result["session_file"] = session_file
-    results.append(result)
+    return result
+
+
+# Solo tasks first and one at a time, then the rest in a pool; the table keeps
+# the suite's own order.
+order = {task[0]: index for index, task in enumerate(tasks)}
+results = [run_task(task) for task in tasks if is_solo(task)]
+rest = [task for task in tasks if not is_solo(task)]
+if concurrency > 1 and len(rest) > 1:
+    with concurrent.futures.ThreadPoolExecutor(max_workers=concurrency) as pool:
+        results.extend(pool.map(run_task, rest))
+else:
+    results.extend(run_task(task) for task in rest)
+results.sort(key=lambda result: order[result["task"]])
 
 label_part = f" | Label: {eval_label}" if eval_label else ""
 print(f"Suite: {eval_suite} | Model: {model} (max_context={max_context}){label_part} | Binary: {gg_bin}")
 print(
-    f"{'Task':<24} {'Status':<6} {'Wall':>7} {'Turns':>5} {'Calls':>5} {'Batch':>5} "
+    f"{'Task':<24} {'Status':<6} {'Wall':>7} {'Req':>6} {'Tool':>6} {'Turns':>5} {'Calls':>5} {'Batch':>5} "
     f"{'Native%':>7} {'Py':>4} {'Cd':>3} {'ToolKB':>7} {'PeakCtx':>8} {'SumCtx':>8} "
     f"{'GenTok':>7} {'Think%':>7} {'Cut':>4} {'Outl':>4} {'Cache%':>7} {'DecT/s':>7} {'Draft%':>7}"
 )
-print("-" * 150)
+print("-" * 164)
 for r in results:
     st = "PASS" if r["pass"] else ("TIME" if r["timed_out"] else "FAIL")
     draft_str = f"{r['draft_acc_pct']:>6.1f}%" if r["draft_acc_pct"] is not None else f"{'-':>7}"
     print(
-        f"{r['task']:<24} {st:<6} {r['wall_s']:>6.1f}s {r['turns']:>5} {r['calls']:>5} "
+        f"{r['task']:<24} {st:<6} {r['wall_s']:>6.1f}s {r['req_s']:>6.1f} {r['tool_s']:>6.1f} {r['turns']:>5} {r['calls']:>5} "
         f"{r['batch']:>5.2f} {r['native_pct']:>6.1f}% {r['py_calls']:>4} "
         f"{r['redundant_cd']:>3} {r['tool_bytes'] / 1024:>7.1f} {r['peak_prompt']:>8,} "
         f"{r['sum_prompt']:>8,} {r['gen_tok']:>7,} {r['think_pct']:>6.1f}% {r['empty_trunc']:>4} "
@@ -983,6 +1455,9 @@ for r in results:
     )
 
 tot_wall = sum(r["wall_s"] for r in results)
+tot_req = sum(r["req_s"] for r in results)
+tot_tool = sum(r["tool_s"] for r in results)
+tot_retry = sum(r["retry_warnings"] for r in results)
 tot_turns = sum(r["turns"] for r in results)
 tot_calls = sum(r["calls"] for r in results)
 tot_tool_bytes = sum(r["tool_bytes"] for r in results)
@@ -1007,9 +1482,9 @@ overall_pre_tps = round(tot_prompt_n / (tot_prompt_ms / 1000.0), 1) if tot_promp
 overall_draft_acc_pct = round(100.0 * tot_draft_acc / tot_draft_n, 1) if tot_draft_n > 0 else None
 tot_draft_str = f"{overall_draft_acc_pct:>6.1f}%" if overall_draft_acc_pct is not None else f"{'-':>7}"
 passed = sum(1 for r in results if r["pass"])
-print("-" * 150)
+print("-" * 164)
 print(
-    f"{'TOTAL':<24} {f'{passed}/{len(results)}':<6} {tot_wall:>6.1f}s {tot_turns:>5} {tot_calls:>5} "
+    f"{'TOTAL':<24} {f'{passed}/{len(results)}':<6} {tot_wall:>6.1f}s {tot_req:>6.1f} {tot_tool:>6.1f} {tot_turns:>5} {tot_calls:>5} "
     f"{'':>5} {'':>7} {tot_py:>4} {tot_cd:>3} {tot_tool_bytes / 1024:>7.1f} "
     f"{max(r['peak_prompt'] for r in results):>8,} {tot_sum_prompt:>8,} {tot_gen:>7,} {'':>7} {tot_cut:>4} "
     f"{tot_outline:>4} {overall_cache_hit_pct:>6.1f}% {overall_dec_tps:>7.1f} {tot_draft_str}"
@@ -1049,6 +1524,10 @@ if eval_out:
         "overall_draft_acc_pct": overall_draft_acc_pct,
         "results": results,
         "suite": eval_suite,
+        "concurrency": concurrency,
+        "total_req_s": round(tot_req, 1),
+        "total_tool_s": round(tot_tool, 1),
+        "total_retry_warnings": tot_retry,
     }
     with open(eval_out, "a") as f:
         f.write(json.dumps(rec) + "\n")
