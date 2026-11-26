@@ -137,7 +137,7 @@ def cmd_confirm(args: argparse.Namespace) -> int:
         decide.emit(result)
         return 0
     core = decide.compare(base, cand, latency, args.tolerance)
-    decide.verdict_of(core, args.max_ratio, args.min_wins, args.discard_ratio, args.discard_wins)
+    decide.verdict_of(core, **decide.rule_from(args))
     for key, base_paths, cand_paths in (
         ("heldout", args.base_held, args.cand_held), ("private", args.base_private, args.cand_private)
     ):
@@ -196,8 +196,7 @@ def parse_args(argv=None) -> argparse.Namespace:
     confirm.add_argument("--base-private", nargs="*")
     confirm.add_argument("--cand-private", nargs="*")
     confirm.add_argument("--tolerance", type=float, default=1.0)
-    for flag, default in (("max-ratio", 0.92), ("min-wins", 0.65), ("discard-ratio", 1.05), ("discard-wins", 0.40)):
-        confirm.add_argument(f"--{flag}", type=float, default=default, dest=flag.replace("-", "_"))
+    decide.add_rule(confirm)
     return parser.parse_args(argv)
 
 

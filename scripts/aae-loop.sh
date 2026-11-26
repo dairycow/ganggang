@@ -33,18 +33,19 @@ EDITOR_PROVIDER="glm-coding-plan"; EDITOR_MODEL="glm-5.4"; EDITOR_GG="gg"
 EDITOR_TIMEOUT=1500; MAX_TURNS=60; EDITOR_BASH_TIMEOUT=1200; REVIEW_TIMEOUT=1500
 ENDPOINT="chutes"; ENDPOINT_MODEL=""; LATENCY=""
 COMPARES=(); COMPARE_LATENCY=()
-REPS=2; BASELINE_REPS=6; CONCURRENCY=3; MAX_TOKENS=60000000; CLOSE_RESERVE="75m"; PAIRS=3
-TOPUP=2; BENCH_RUNS=3; EVAL_RETRIES=6
+REPS=5; BASELINE_REPS=6; CONCURRENCY=3; MAX_TOKENS=60000000; CLOSE_RESERVE="75m"; PAIRS=3
+TOPUP=0; BENCH_RUNS=3; EVAL_RETRIES=6
 # Hard caps on the steps that run cargo, so a wedged build cannot stall the night.
 BUILD_TIMEOUT=2400; GATE_TIMEOUT=2400; BENCH_TIMEOUT=2400; DOCS_TIMEOUT=1500
-MAX_RATIO=0.92; MIN_WINS=0.65; DISCARD_RATIO=1.05; DISCARD_WINS=0.40
+MAX_RATIO=0.88; MIN_WINS=0.75; DISCARD_RATIO=1.05; DISCARD_WINS=0.0
+DISCARD_FLOOR=0.98; MIN_DECISIVE=3; STRONG_RATIO=0.65; THRESHOLDS_GIVEN=0
 EMAIL_TO=""; ITERATIONS=0; SKIP_CLOSEOUT=0; NO_EMAIL=0
 EVAL_SCRIPT="$HERE/eval.sh"; BENCH_SCRIPT="$HERE/bench.sh"; BUILD_CMD="cargo build --release"
 BUILT_GG=""; DOCS_CMD="scripts/sync-docs.sh"; GATE_CMD=""; PRIVATE_TASKS=""
 CANARY="T1_regex_grep,T4_edit_and_test,T8_replace_all_refactor"
 # Loose rules for the pass checks: "keep" there means "did not regress".
-LOOSE="--max-ratio 1.03 --min-wins 0 --discard-ratio 99 --discard-wins -1"
-PASS_ONLY="--max-ratio 0 --min-wins 0 --discard-ratio 99 --discard-wins -1"
+LOOSE="--max-ratio 1.03 --min-wins 0 --discard-ratio 1.03 --discard-wins -1 --discard-floor 1.03"
+PASS_ONLY="--max-ratio 0 --min-wins 0 --discard-ratio 99 --discard-wins -1 --discard-floor 99"
 
 usage() {
   cat <<'EOF'
@@ -68,7 +69,7 @@ Options:
                          none; an empty MODEL or CONTEXT probes /health)
   --compare-latency NAME=SPEC
                          Latency preset per comparison endpoint (repeatable)
-  --reps N               Candidate core passes per experiment (default: 2)
+  --reps N               Candidate core passes per experiment (default: 5)
   --baseline-reps N      Baseline core passes at setup (default: 6)
   --concurrency N        Eval tasks in flight at once (default: 3)
   --pairs N              Interleaved pairs in the final confirmation (default: 3)
@@ -76,8 +77,15 @@ Options:
                          (default: 60000000)
   --close-reserve DUR    Time held back for confirmation and the report
                          (default: 75m)
-  --max-ratio --min-wins --discard-ratio --discard-wins
-                         The keep rule (defaults: 0.92, 0.65, 1.05, 0.40)
+  --max-ratio R          Keep when the path score improves to xR or better and is
+                         cheaper on --min-wins of the decisive tasks (default: 0.88)
+  --min-wins W           Share of decisive tasks that must be cheaper (default:
+                         0.75; 0 turns the call into a non-regression check)
+  --strong-ratio R       ...or when the median score improves to xR (default: 0.65)
+  --min-decisive N       Decisive tasks a path-score keep needs (default: 3)
+  --discard-ratio R --discard-floor R
+                         Discard when both scores are at or above these (defaults:
+                         1.05 and 0.98)
   --editor-provider P --editor-model M --editor-gg PATH
                          The headless gg that edits (default: gg on PATH,
                          glm-coding-plan, glm-5.4)
@@ -120,10 +128,13 @@ while [[ $# -gt 0 ]]; do
     --pairs) require_value "$@"; PAIRS="$2"; shift 2 ;;
     --max-tokens) require_value "$@"; MAX_TOKENS="$2"; shift 2 ;;
     --close-reserve) require_value "$@"; CLOSE_RESERVE="$2"; shift 2 ;;
-    --max-ratio) require_value "$@"; MAX_RATIO="$2"; shift 2 ;;
-    --min-wins) require_value "$@"; MIN_WINS="$2"; shift 2 ;;
-    --discard-ratio) require_value "$@"; DISCARD_RATIO="$2"; shift 2 ;;
-    --discard-wins) require_value "$@"; DISCARD_WINS="$2"; shift 2 ;;
+    --max-ratio) require_value "$@"; MAX_RATIO="$2"; THRESHOLDS_GIVEN=1; shift 2 ;;
+    --min-wins) require_value "$@"; MIN_WINS="$2"; THRESHOLDS_GIVEN=1; shift 2 ;;
+    --discard-ratio) require_value "$@"; DISCARD_RATIO="$2"; THRESHOLDS_GIVEN=1; shift 2 ;;
+    --discard-wins) require_value "$@"; DISCARD_WINS="$2"; THRESHOLDS_GIVEN=1; shift 2 ;;
+    --discard-floor) require_value "$@"; DISCARD_FLOOR="$2"; THRESHOLDS_GIVEN=1; shift 2 ;;
+    --min-decisive) require_value "$@"; MIN_DECISIVE="$2"; THRESHOLDS_GIVEN=1; shift 2 ;;
+    --strong-ratio) require_value "$@"; STRONG_RATIO="$2"; THRESHOLDS_GIVEN=1; shift 2 ;;
     --editor-provider) require_value "$@"; EDITOR_PROVIDER="$2"; shift 2 ;;
     --editor-model) require_value "$@"; EDITOR_MODEL="$2"; shift 2 ;;
     --editor-gg) require_value "$@"; EDITOR_GG="$2"; shift 2 ;;
@@ -206,8 +217,8 @@ refresh() {
 checkpoint() {
   PY state save --session-dir "$SESSION_DIR" "best_commit=$BEST_COMMIT" "exp_last=$LAST_EXP" \
     "kept=$KEPT" "max_ratio=$MAX_RATIO" "min_wins=$MIN_WINS" "discard_ratio=$DISCARD_RATIO" \
-    "discard_wins=$DISCARD_WINS" \
-    "thresholds={\"max_ratio\": $MAX_RATIO, \"min_wins\": $MIN_WINS, \"discard_ratio\": $DISCARD_RATIO, \"discard_wins\": $DISCARD_WINS}" >/dev/null
+    "discard_wins=$DISCARD_WINS" "discard_floor=$DISCARD_FLOOR" "min_decisive=$MIN_DECISIVE" "strong_ratio=$STRONG_RATIO" \
+    "thresholds={\"max_ratio\": $MAX_RATIO, \"min_wins\": $MIN_WINS, \"discard_ratio\": $DISCARD_RATIO, \"discard_wins\": $DISCARD_WINS, \"discard_floor\": $DISCARD_FLOOR}" >/dev/null
   heartbeat
 }
 
@@ -333,8 +344,14 @@ if [[ "$RESUME" -eq 1 ]]; then
   saved() { PY state get --session-dir "$SESSION_DIR" "$1"; }
   BEST_COMMIT=$(saved best_commit); BASELINE_COMMIT=$(saved baseline_commit)
   LAST_EXP=$(saved exp_last); KEPT=$(saved kept)
-  MAX_RATIO=$(saved max_ratio); MIN_WINS=$(saved min_wins)
-  DISCARD_RATIO=$(saved discard_ratio); DISCARD_WINS=$(saved discard_wins)
+  if [[ "$THRESHOLDS_GIVEN" -eq 0 ]]; then
+    # Flags win; otherwise the session keeps the rule it started with.
+    saved_rule() { local v; v=$(PY state get --session-dir "$SESSION_DIR" "$1"); [[ -n "$v" && "$v" != null ]] && echo "$v" || echo "$2"; }
+    MAX_RATIO=$(saved_rule max_ratio "$MAX_RATIO"); MIN_WINS=$(saved_rule min_wins "$MIN_WINS")
+    DISCARD_RATIO=$(saved_rule discard_ratio "$DISCARD_RATIO"); DISCARD_WINS=$(saved_rule discard_wins "$DISCARD_WINS")
+    DISCARD_FLOOR=$(saved_rule discard_floor "$DISCARD_FLOOR"); MIN_DECISIVE=$(saved_rule min_decisive "$MIN_DECISIVE")
+    STRONG_RATIO=$(saved_rule strong_ratio "$STRONG_RATIO")
+  fi
   if [[ "$RESTART_CLOCK" -eq 1 ]]; then
     START=$(date +%s)
   else
@@ -355,7 +372,13 @@ else
     fi
   fi
   BEST_COMMIT=$(git -C "$ROOT" rev-parse HEAD); BASELINE_COMMIT=$BEST_COMMIT
+  if [[ "$DRY_RUN" -eq 0 ]]; then
+    # A stale best ref from an earlier launch must never outlive its session.
+    git -C "$ROOT" update-ref "refs/aae/$TAG/best" "$BEST_COMMIT"
+    git -C "$ROOT" update-ref -d "refs/aae/$TAG/candidate" 2>/dev/null || true
+  fi
 fi
+RULE="--max-ratio $MAX_RATIO --min-wins $MIN_WINS --discard-ratio $DISCARD_RATIO --discard-wins $DISCARD_WINS --discard-floor $DISCARD_FLOOR --min-decisive $MIN_DECISIVE --strong-ratio $STRONG_RATIO"
 
 resolve_endpoint
 log "aae-loop: tag=$TAG root=$ROOT branch=${BRANCH:-detached} endpoint=$EP_LABEL model=${EP_MODEL:-probed} latency=$LATENCY budget=$(fmt_dur "$BUDGET_S")"
@@ -390,13 +413,10 @@ setup() {
       cp "$SESSION_DIR/eval/baseline-$suite.jsonl" "$SESSION_DIR/eval/best-$suite.jsonl"
     fi
   done
-  PY decide aa --latency "$LATENCY" "$SESSION_DIR/eval/baseline-core.jsonl" --max-ratio "$MAX_RATIO" \
-    --min-wins "$MIN_WINS" --discard-ratio "$DISCARD_RATIO" --discard-wins "$DISCARD_WINS" > "$SESSION_DIR/report/aa.json"
-  log "noise band (baseline against itself): model-seconds x$(field "$SESSION_DIR/report/aa.json" ratio), win rate $(field "$SESSION_DIR/report/aa.json" win_rate)"
+  PY decide aa --latency "$LATENCY" "$SESSION_DIR/eval/baseline-core.jsonl" $RULE > "$SESSION_DIR/report/aa.json"
+  log "noise band (baseline split against itself): paths x$(field "$SESSION_DIR/report/aa.json" floor_ratio), medians x$(field "$SESSION_DIR/report/aa.json" ratio); the keep rule fires on $(python3 -c 'import sys; print(f"{100 * float(sys.argv[1]):.0f}%")' "$(field "$SESSION_DIR/report/aa.json" false_keep_rate)") of its own splits"
   if [[ "$(field "$SESSION_DIR/report/aa.json" would_keep)" == true ]]; then
-    MAX_RATIO=$(field "$SESSION_DIR/report/aa.json" tight_ratio)
-    MIN_WINS=$(field "$SESSION_DIR/report/aa.json" tight_wins)
-    log "WARN: the rule would have kept the baseline itself; tightened to x$MAX_RATIO and $MIN_WINS"
+    log "WARN: the rule would have kept the baseline against itself on the first split; treat keeps with care"
   fi
   PY decide score --latency "$LATENCY" "$SESSION_DIR/eval/baseline-core.jsonl" | tee -a "$LOG"
   timeout -k 60 "$BENCH_TIMEOUT" "$BENCH_SCRIPT" --runs "$BENCH_RUNS" --json "$SESSION_DIR/report/bench-baseline.json" \
@@ -431,9 +451,7 @@ set_from_dec() {
   ratio=$(field "$DEC" ratio); wins=$(field "$DEC" wins); tasks=$(field "$DEC" tasks)
 }
 decide_core() {  # cand-core-file extra thresholds ("" for the keep rule)
-  PY decide decide --latency "$LATENCY" --base "$SESSION_DIR/eval/best-core.jsonl" --cand "$1" \
-    --max-ratio "$MAX_RATIO" --min-wins "$MIN_WINS" --discard-ratio "$DISCARD_RATIO" \
-    --discard-wins "$DISCARD_WINS" ${2:-} > "$DEC"
+  PY decide decide --latency "$LATENCY" --base "$SESSION_DIR/eval/best-core.jsonl" --cand "$1" $RULE ${2:-} > "$DEC"
 }
 recapture_baseline() {
   local i suite
@@ -451,7 +469,9 @@ measure_behavioural() {
   local core="$SESSION_DIR/eval/$NNN-core.jsonl" i suite
   if [[ -x "$SESSION_DIR/bin/best/gg" ]]; then
     if EVAL_ONLY="$CANARY" run_pass best core "$SESSION_DIR/eval/$NNN-canary.jsonl"; then
-      if [[ "$(PY decide canary --latency "$LATENCY" --base "$SESSION_DIR/eval/best-core.jsonl" --cand "$SESSION_DIR/eval/$NNN-canary.jsonl" | PY state field --file - drift)" == true ]]; then
+      # Loose on purpose: this model wanders from pass to pass, so only a
+      # change on every canary task at once reads as the model itself moving.
+      if [[ "$(PY decide canary --turn-slack 8 --gen-slack 3 --drift-tasks 3 --latency "$LATENCY" --base "$SESSION_DIR/eval/best-core.jsonl" --cand "$SESSION_DIR/eval/$NNN-canary.jsonl" | PY state field --file - drift)" == true ]]; then
         DRIFT=$((DRIFT + 1))
         log "WARN: the canary drifts from the stored baseline ($DRIFT in a row)"
       else
@@ -465,8 +485,6 @@ measure_behavioural() {
     fi
   fi
   run_pass candidate core "$core" || { verdict=crash; reason="the core eval crashed"; return 0; }
-  decide_core "$core" ""
-  if [[ "$(field "$DEC" clear_loss)" == true ]]; then set_from_dec; return 0; fi
   for ((i = 2; i <= REPS; i++)); do
     run_pass candidate core "$core" || { verdict=crash; reason="core pass $i crashed"; return 0; }
   done
@@ -484,12 +502,6 @@ measure_behavioural() {
         return 0
       fi
     done
-  fi
-  if [[ "$verdict" == inconclusive ]]; then
-    log "inconclusive after $REPS passes; one more core pass"
-    run_pass candidate core "$core" || true
-    decide_core "$core" ""
-    set_from_dec
   fi
   return 0
 }
@@ -661,8 +673,14 @@ run_experiment() {
   IDLE=0
   PY state meta --session-dir "$SESSION_DIR" --exp "$EXP" --set "status=$verdict" --set-string "reason=$reason" "summary=$summary" "patch=$patch"
   if [[ "$verdict" == keep || "$verdict" == discard || "$verdict" == inconclusive ]]; then
-    PY state meta --session-dir "$SESSION_DIR" --exp "$EXP" --set "ratio=$(field "$DEC" ratio)" "wins=$(field "$DEC" wins)" \
-      "tasks=$(field "$DEC" tasks)" "pass_ok=$(field "$DEC" pass_ok)" >/dev/null
+    # The trajectory plots the score that carried the verdict: paths for a
+    # path-score keep or for anything not kept, medians for a strong-median keep.
+    local headline="floor_ratio"
+    [[ "$(field "$DEC" kept_by)" == median ]] && headline="ratio"
+    PY state meta --session-dir "$SESSION_DIR" --exp "$EXP" --set "ratio=$(field "$DEC" "$headline")" \
+      "floor_ratio=$(field "$DEC" floor_ratio)" "median_ratio=$(field "$DEC" ratio)" "wins=$(field "$DEC" wins)" \
+      "decisive=$(field "$DEC" decisive)" "tasks=$(field "$DEC" tasks)" "pass_ok=$(field "$DEC" pass_ok)" \
+      --set-string "kept_by=$(field "$DEC" kept_by)" >/dev/null
   fi
   note "$verdict" "$class" "$title" "$summary" "$reason"
   return 0
@@ -698,8 +716,7 @@ confirm_champion() {
     --cand-held $(ls "$SESSION_DIR"/eval/confirm-p*-best-heldout.jsonl 2>/dev/null || true) \
     --base-private $(ls "$SESSION_DIR"/eval/confirm-p*-baseline-private.jsonl 2>/dev/null || true) \
     --cand-private $(ls "$SESSION_DIR"/eval/confirm-p*-best-private.jsonl 2>/dev/null || true) \
-    --max-ratio "$MAX_RATIO" --min-wins "$MIN_WINS" --discard-ratio "$DISCARD_RATIO" --discard-wins "$DISCARD_WINS" \
-    > "$DEC" 2>/dev/null || { log "WARN: no confirmation could be computed"; return 0; }
+    $RULE > "$DEC" 2>/dev/null || { log "WARN: no confirmation could be computed"; return 0; }
   log "confirmation: $(field "$DEC" verdict): $(field "$DEC" reason)"
 }
 compare_models() {

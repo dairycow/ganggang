@@ -4,24 +4,39 @@
 One pass of ``scripts/eval.sh`` appends one JSON record to its output file.
 Each record carries per-task results with ``turns`` (model requests made),
 ``gen_tok`` (tokens generated) and ``sum_prompt`` (prompt tokens), plus the
-pass flag. This module turns those counts into a speed score and a verdict.
+pass flag. This module turns those counts into speed scores and a verdict.
 
-Model-seconds. A task's score is what its requests cost the benchmark model,
-estimated from counts rather than measured, because counts carry far less
-run-to-run noise than latency:
+Model-seconds. A task result costs what its requests cost the benchmark
+model, estimated from counts rather than measured, because counts carry far
+less noise than latency:
 
-    M(task) = turns * a + gen_tok * b + (sum_prompt / 1000) * c
+    M = turns * a + gen_tok * b + (sum_prompt / 1000) * c
 
 ``a`` is the fixed cost of one request, ``b`` the cost of one generated token
 and ``c`` the cost of a thousand prompt tokens, all in seconds. ``PRESETS``
 holds constants fitted on real gg sessions per provider; ``--latency``
 overrides them with ``a,b,c``.
 
-Verdict. Candidate passes are compared with baseline passes task by task,
-each side reduced to its per-task median. ``ratio`` is the summed candidate
-score over the summed baseline score and ``win_rate`` the share of tasks
-where the candidate is cheaper. The pass rate has to hold first; then the
-verdict is ``keep``, ``discard`` or ``inconclusive``.
+Two scores per task. A model sometimes wanders on a task (re-reads, re-runs,
+loops), so the score per pass is lopsided: the same binary and task can take
+twice the model-seconds on one pass as on the next. Repeats average that too
+slowly to separate candidates. Each task therefore has
+
+- a path score, its LOWEST M over the passes: the work done when the model
+  does not wander, which is stable from pass to pass;
+- a median score, the median of M over the passes.
+
+The suite score is the sum over tasks of either. ``ratio`` is the candidate's
+median score over the baseline's and ``floor_ratio`` the same for path scores.
+A task is decisive when its path score moved by 5% or more; tasks that did
+not move are not counted as losses.
+
+Verdict. The pass rate has to hold first. With ``--min-wins`` above zero a
+candidate is kept when its path score improves by the stated margin on enough
+decisive tasks, or when its median score improves by ``--strong-ratio``, a
+margin wide enough to be seen through the wandering. With ``--min-wins 0``
+the call is a non-regression check: keep only when neither score grows past
+``--max-ratio``.
 
 Subcommands: ``score``, ``decide``, ``aa``, ``canary``, ``health``. See
 ``scripts/test-aae-loop.py``.
@@ -30,6 +45,7 @@ Subcommands: ``score``, ``decide``, ``aa``, ``canary``, ``health``. See
 from __future__ import annotations
 
 import argparse
+import itertools
 import json
 import statistics
 import sys
@@ -47,6 +63,7 @@ PRESETS = {
 }
 DEFAULT_PRESET = "chutes"
 COUNT_KEYS = ("turns", "gen_tok", "sum_prompt")
+DECISIVE = 0.05
 
 
 def parse_latency(spec: str) -> tuple[float, float, float]:
@@ -100,16 +117,15 @@ def task_score(result: dict, latency: tuple[float, float, float]) -> float:
 
 
 def per_task_medians(records: list[dict], latency: tuple[float, float, float]) -> dict[str, dict]:
-    """Per task, the median over passes of each count, of the score and of the pass flag."""
+    """Per task: the median over the passes of each count, of the score and of
+    the pass flag; the lowest score (``minM``); and the number of passes."""
     samples: dict[str, dict[str, list[float]]] = {}
     for record in records:
         for result in record.get("results") or []:
             name = result.get("task")
             if not name:
                 continue
-            entry = samples.setdefault(
-                name, {key: [] for key in (*COUNT_KEYS, "M", "pass")}
-            )
+            entry = samples.setdefault(name, {key: [] for key in (*COUNT_KEYS, "M", "pass")})
             for key in COUNT_KEYS:
                 entry[key].append(int(result.get(key) or 0))
             entry["M"].append(task_score(result, latency))
@@ -117,6 +133,7 @@ def per_task_medians(records: list[dict], latency: tuple[float, float, float]) -
     medians: dict[str, dict] = {}
     for name, entry in samples.items():
         medians[name] = {key: statistics.median(values) for key, values in entry.items()}
+        medians[name]["minM"] = min(entry["M"])
         medians[name]["runs"] = len(entry["M"])
     return medians
 
@@ -142,30 +159,44 @@ def compare(
     latency: tuple[float, float, float],
     tolerance: float,
 ) -> dict:
-    """Per-task comparison of candidate passes against baseline passes."""
+    """Candidate passes against baseline passes, task by task."""
     base = per_task_medians(base_records, latency)
     cand = per_task_medians(cand_records, latency)
     names = sorted(set(base) & set(cand))
     ok, base_passed, cand_passed = pass_rate_ok(base_records, cand_records, tolerance)
-    base_total = sum(base[name]["M"] for name in names)
-    cand_total = sum(cand[name]["M"] for name in names)
     eps = 1e-9
     rows = []
+    decisive = wins = median_decisive = median_wins = 0
     for name in names:
         row = {"task": name}
-        for key in ("turns", "gen_tok", "sum_prompt", "M", "pass"):
+        for key in ("turns", "gen_tok", "sum_prompt", "M", "minM", "pass"):
             row[f"base_{key}"] = base[name][key]
             row[f"cand_{key}"] = cand[name][key]
         row["ratio"] = (cand[name]["M"] / base[name]["M"]) if base[name]["M"] > eps else None
+        row["floor_ratio"] = (cand[name]["minM"] / base[name]["minM"]) if base[name]["minM"] > eps else None
+        if row["floor_ratio"] is not None and abs(row["floor_ratio"] - 1.0) >= DECISIVE:
+            decisive += 1
+            wins += row["floor_ratio"] < 1.0
+        if row["ratio"] is not None and abs(row["ratio"] - 1.0) >= DECISIVE:
+            median_decisive += 1
+            median_wins += row["ratio"] < 1.0
         rows.append(row)
-    wins = sum(1 for row in rows if row["ratio"] is not None and row["ratio"] < 1.0 - 1e-9)
+    base_total = sum(base[name]["M"] for name in names)
+    cand_total = sum(cand[name]["M"] for name in names)
+    base_floor = sum(base[name]["minM"] for name in names)
+    cand_floor = sum(cand[name]["minM"] for name in names)
     return {
         "tasks": len(names),
-        "wins": wins,
-        "win_rate": (wins / len(names)) if names else 0.0,
         "ratio": (cand_total / base_total) if base_total > eps else None,
+        "floor_ratio": (cand_floor / base_floor) if base_floor > eps else None,
         "base_m": base_total,
         "cand_m": cand_total,
+        "decisive": decisive,
+        "wins": wins,
+        "win_rate": (wins / decisive) if decisive else 0.5,
+        "median_decisive": median_decisive,
+        "median_wins": median_wins,
+        "median_win_rate": (median_wins / median_decisive) if median_decisive else 0.5,
         "pass_ok": ok,
         "base_passed": base_passed,
         "cand_passed": cand_passed,
@@ -175,9 +206,26 @@ def compare(
     }
 
 
-def verdict_of(result: dict, max_ratio: float, min_wins: float,
-               discard_ratio: float, discard_wins: float) -> dict:
-    """The keep/discard call for one comparison, with the reason."""
+def verdict_of(
+    result: dict,
+    max_ratio: float,
+    min_wins: float,
+    discard_ratio: float,
+    discard_wins: float,
+    discard_floor: float = 0.98,
+    min_decisive: int = 3,
+    strong_ratio: float = 0.65,
+) -> dict:
+    """The keep/discard call for one comparison, with the reason and what
+    justified a keep (``kept_by``: the path scores, the medians, or nothing)."""
+    floor = result.get("floor_ratio")
+    ratio = result.get("ratio")
+    wins = result.get("wins", 0)
+    decisive = result.get("decisive", 0)
+    result["kept_by"] = None
+    result["clear_loss"] = (
+        floor is not None and ratio is not None and floor >= discard_floor and ratio >= discard_ratio
+    )
     if not result["pass_ok"]:
         result["verdict"] = "discard"
         result["reason"] = (
@@ -187,30 +235,38 @@ def verdict_of(result: dict, max_ratio: float, min_wins: float,
     elif not result["tasks"]:
         result["verdict"] = "discard"
         result["reason"] = "no task in common between the passes"
-    elif result["ratio"] is None:
+    elif floor is None or ratio is None:
         result["verdict"] = "discard"
         result["reason"] = "baseline score is zero"
-    elif result["ratio"] <= max_ratio and result["win_rate"] >= min_wins:
-        result["verdict"] = "keep"
-        result["reason"] = (
-            f"model-seconds x{result['ratio']:.3f}, cheaper on "
-            f"{result['wins']}/{result['tasks']} tasks"
-        )
-    elif result["ratio"] >= discard_ratio or result["win_rate"] <= discard_wins:
-        result["verdict"] = "discard"
-        result["reason"] = (
-            f"model-seconds x{result['ratio']:.3f}, cheaper on "
-            f"{result['wins']}/{result['tasks']} tasks"
-        )
     else:
-        result["verdict"] = "inconclusive"
-        result["reason"] = (
-            f"inside the noise band: model-seconds x{result['ratio']:.3f}, "
-            f"cheaper on {result['wins']}/{result['tasks']} tasks"
-        )
-    # A clear loss on the score alone, whatever the pass rate says: enough to
-    # stop a candidate after its first pass.
-    result["clear_loss"] = result["ratio"] is not None and result["ratio"] >= discard_ratio
+        scores = f"paths x{floor:.3f}, medians x{ratio:.3f}"
+        if min_wins <= 0:
+            if floor <= max_ratio and ratio <= max_ratio:
+                result.update(verdict="keep", kept_by="floor", reason=f"no regression: {scores}")
+            elif result["clear_loss"]:
+                result.update(verdict="discard", reason=f"regressed: {scores}")
+            else:
+                result.update(verdict="inconclusive", reason=f"mixed: {scores}")
+        elif floor <= max_ratio and result["win_rate"] >= min_wins and decisive >= min_decisive:
+            result.update(
+                verdict="keep", kept_by="floor",
+                reason=f"{scores}, cheaper on {wins}/{decisive} decisive tasks",
+            )
+        elif ratio <= strong_ratio and result.get("median_win_rate", 0.0) >= 0.6:
+            result.update(
+                verdict="keep", kept_by="median",
+                reason=(
+                    f"{scores}, cheaper on {result['median_wins']}/"
+                    f"{result['median_decisive']} decisive tasks"
+                ),
+            )
+        elif result["clear_loss"]:
+            result.update(verdict="discard", reason=f"not better: {scores}")
+        else:
+            result.update(
+                verdict="inconclusive",
+                reason=f"inside the noise band: {scores}, cheaper on {wins}/{decisive} decisive tasks",
+            )
     return result
 
 
@@ -264,6 +320,15 @@ def cmd_score(args: argparse.Namespace) -> int:
     return 0
 
 
+def rule_from(args: argparse.Namespace) -> dict:
+    """The keep rule's numbers, as the flags give them."""
+    return {
+        "max_ratio": args.max_ratio, "min_wins": args.min_wins, "discard_ratio": args.discard_ratio,
+        "discard_wins": args.discard_wins, "discard_floor": args.discard_floor,
+        "min_decisive": args.min_decisive, "strong_ratio": args.strong_ratio,
+    }
+
+
 def cmd_decide(args: argparse.Namespace) -> int:
     latency = parse_latency(args.latency)
     base = load_records(args.base)
@@ -272,24 +337,36 @@ def cmd_decide(args: argparse.Namespace) -> int:
         emit({"verdict": "discard", "reason": "missing baseline or candidate passes"})
         return 0
     result = compare(base, cand, latency, args.tolerance)
-    verdict_of(result, args.max_ratio, args.min_wins, args.discard_ratio, args.discard_wins)
+    verdict_of(result, **rule_from(args))
     emit(result)
     return 0
 
 
 def cmd_aa(args: argparse.Namespace) -> int:
-    """Baseline against itself: the false-positive the rule has to survive."""
+    """Baseline against itself: how often the rule would keep a change that is none."""
     latency = parse_latency(args.latency)
     records = load_records(args.records)
     if len(records) < 2:
         raise SystemExit("FAIL: --aa needs at least two passes")
     half = len(records) // 2
     result = compare(records[:half], records[half:], latency, args.tolerance)
-    verdict_of(result, args.max_ratio, args.min_wins, args.discard_ratio, args.discard_wins)
+    verdict_of(result, **rule_from(args))
     result["would_keep"] = result["verdict"] == "keep"
-    # Tighter rule for a session whose own noise would pass the default one.
-    result["tight_ratio"] = round(max(0.5, (result["ratio"] or 1.0) - 0.01), 3)
-    result["tight_wins"] = round(min(0.9, result["win_rate"] + 0.05), 3)
+    kept = splits = 0
+    for size in range(1, len(records)):
+        for chosen in itertools.combinations(range(len(records)), size):
+            if size > len(records) // 2:
+                continue   # the complementary split was already judged
+            side = set(chosen)
+            split = compare(
+                [r for i, r in enumerate(records) if i not in side],
+                [r for i, r in enumerate(records) if i in side], latency, args.tolerance,
+            )
+            verdict_of(split, **rule_from(args))
+            kept += split["verdict"] == "keep"
+            splits += 1
+    result["splits"] = splits
+    result["false_keep_rate"] = (kept / splits) if splits else 0.0
     emit(result)
     return 0
 
@@ -334,14 +411,20 @@ def cmd_health(args: argparse.Namespace) -> int:
     passed = int(newest.get("passed") or 0)
     total = int(newest.get("total") or 0)
     tokens = int(newest.get("total_gen_tok") or 0) + int(newest.get("total_sum_prompt") or 0)
-    if not records:
-        reason = "no record was written"
-    elif passed == 0 or tokens == 0:
-        reason = f"{passed}/{total} passed, {tokens} tokens"
-    else:
-        reason = f"{passed}/{total} passed, {tokens} tokens"
-    emit({"ok": bool(records) and passed > 0 and tokens > 0, "passed": passed, "total": total, "tokens": tokens, "reason": reason})
+    reason = "no record was written" if not records else f"{passed}/{total} passed, {tokens} tokens"
+    emit({"ok": bool(records) and passed > 0 and tokens > 0, "passed": passed, "total": total,
+          "tokens": tokens, "reason": reason})
     return 0
+
+
+def add_rule(sub: argparse.ArgumentParser) -> None:
+    sub.add_argument("--max-ratio", type=float, default=0.88)
+    sub.add_argument("--min-wins", type=float, default=0.75)
+    sub.add_argument("--discard-ratio", type=float, default=1.05)
+    sub.add_argument("--discard-wins", type=float, default=0.0)
+    sub.add_argument("--discard-floor", type=float, default=0.98)
+    sub.add_argument("--min-decisive", type=int, default=3)
+    sub.add_argument("--strong-ratio", type=float, default=0.65)
 
 
 def parse_args(argv=None) -> argparse.Namespace:
@@ -362,12 +445,7 @@ def parse_args(argv=None) -> argparse.Namespace:
         sub = add(name, help_text)
         sub.add_argument("--base", nargs="+", required=True)
         sub.add_argument("--cand", nargs="+", required=True)
-
-    for sub in (commands.choices["decide"],):
-        sub.add_argument("--max-ratio", type=float, default=0.92)
-        sub.add_argument("--min-wins", type=float, default=0.65)
-        sub.add_argument("--discard-ratio", type=float, default=1.05)
-        sub.add_argument("--discard-wins", type=float, default=0.40)
+    add_rule(commands.choices["decide"])
 
     canary = commands.choices["canary"]
     canary.add_argument("--turn-slack", type=float, default=2.0)
@@ -379,10 +457,7 @@ def parse_args(argv=None) -> argparse.Namespace:
 
     aa = add("aa", "Baseline against itself: the noise band")
     aa.add_argument("records", nargs="+")
-    aa.add_argument("--max-ratio", type=float, default=0.92)
-    aa.add_argument("--min-wins", type=float, default=0.65)
-    aa.add_argument("--discard-ratio", type=float, default=1.05)
-    aa.add_argument("--discard-wins", type=float, default=0.40)
+    add_rule(aa)
     return parser.parse_args(argv)
 
 

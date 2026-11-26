@@ -21,6 +21,8 @@ SCRIPTS = Path(__file__).resolve().parent
 LOOP = SCRIPTS / "aae-loop.sh"
 AAE = SCRIPTS / "aae"
 LATENCY = "1,0.01,0.001"
+LOOSE = ("--max-ratio", "1.03", "--min-wins", "0", "--discard-ratio", "1.03", "--discard-floor", "1.03")
+PASS_ONLY = ("--max-ratio", "0", "--min-wins", "0", "--discard-ratio", "99", "--discard-floor", "99")
 
 
 def module(name: str, *args: object) -> subprocess.CompletedProcess:
@@ -79,10 +81,31 @@ class DecideTest(unittest.TestCase):
         self.assertIn("Mean passed 3.00", proc.stdout)
 
     def test_keep_when_cheaper_on_every_task(self):
-        out = self.decide([record()], [record(turns=(3, 5, 9))])
+        out = self.decide([record()], [record(turns=(3, 5, 8))])
         self.assertEqual(out["verdict"], "keep")
-        self.assertAlmostEqual(out["ratio"], 24.005 / 27.006, places=4)
-        self.assertEqual(out["wins"], 3)
+        self.assertEqual(out["kept_by"], "floor")
+        self.assertAlmostEqual(out["ratio"], 23.006 / 27.006, places=4)
+        self.assertEqual((out["wins"], out["decisive"]), (3, 3))
+        self.assertAlmostEqual(out["floor_ratio"], 23.006 / 27.006, places=4)
+
+    def test_paths_are_the_lowest_score_and_undecided_tasks_are_not_losses(self):
+        good, bad = record(turns=(3, 5, 8)), record(turns=(30, 50, 80))
+        base = [record(), record()]
+        out = self.decide(base, [bad, good])
+        self.assertEqual(out["verdict"], "keep")
+        self.assertAlmostEqual(out["floor_ratio"], 23.006 / 27.006, places=4)
+        self.assertGreater(out["ratio"], 1.5)
+        mixed = self.decide(base, [record(turns=(3, 5, 10)), record(turns=(3, 5, 10))], "--max-ratio", "0.95", "--min-decisive", "2")
+        self.assertEqual((mixed["decisive"], mixed["wins"], mixed["win_rate"]), (2, 2, 1.0))
+        self.assertAlmostEqual(mixed["floor_ratio"], 25.006 / 27.006, places=4)
+        self.assertEqual(mixed["verdict"], "keep")
+
+    def test_non_regression_rule(self):
+        base = [record()]
+        self.assertEqual(self.decide(base, [record(turns=(4, 6, 10), gen=(105, 200, 400))], *LOOSE)["verdict"], "keep")
+        self.assertEqual(self.decide(base, [record(turns=(5, 6, 10))], *LOOSE)["verdict"], "discard")
+        self.assertEqual(self.decide(base, [record(turns=(4, 6, 10), fails=("T3",))], *PASS_ONLY)["verdict"], "discard")
+        self.assertEqual(self.decide(base, [record(turns=(9, 9, 9))], *PASS_ONLY)["verdict"], "inconclusive")
 
     def test_discard_when_the_pass_rate_drops(self):
         out = self.decide([record()], [record(turns=(3, 5, 9), fails=("T3",))])
@@ -92,7 +115,7 @@ class DecideTest(unittest.TestCase):
     def test_inconclusive_inside_the_band(self):
         out = self.decide([record()], [record(turns=(3, 5, 10))])
         self.assertEqual(out["verdict"], "inconclusive")
-        self.assertEqual(out["wins"], 2)
+        self.assertEqual((out["wins"], out["decisive"]), (2, 2))
 
     def test_discard_when_slower(self):
         out = self.decide([record()], [record(turns=(5, 7, 11))])
@@ -367,12 +390,12 @@ class StateAndCompareTest(unittest.TestCase):
         self.assertAlmostEqual(entry["ratio"], 24.005 / 27.006, places=4)
         self.assertEqual(json.loads(out.read_text())[0]["label"], "local")
         confirm = self.tmp / "confirmation.json"
-        module("compare", "confirm", "--out", confirm, "--latency", LATENCY, "--base-core", base, "--cand-core", cand)
+        module("compare", "confirm", "--out", confirm, "--latency", LATENCY, "--base-core", base, "--cand-core", cand, *LOOSE)
         self.assertTrue(json.loads(confirm.read_text())["confirmed"])
         small = write_records(self.tmp / "small.jsonl", [record(names=("H1", "H2"), turns=(3, 5))])
         failing = write_records(self.tmp / "failing.jsonl", [record(names=("H1", "H2"), turns=(3, 5), fails=("H2",))])
         module("compare", "confirm", "--out", confirm, "--latency", LATENCY, "--base-core", base, "--cand-core", cand,
-               "--base-held", small, "--cand-held", failing)
+               "--base-held", small, "--cand-held", failing, *LOOSE)
         self.assertFalse(json.loads(confirm.read_text())["confirmed"])
         self.assertEqual(json.loads(confirm.read_text())["verdict"], "refuted")
 
@@ -546,6 +569,7 @@ class LoopEndToEndTest(unittest.TestCase):
         cargo.chmod(0o755)
         args = [
             "--session-dir", session, "--budget", "1h", "--close-reserve", "5m", "--reps", "1", "--baseline-reps", "2",
+            "--max-ratio", "0.92",
             "--endpoint", "chutes", "--latency", LATENCY, "--private-tasks", private, "--editor-gg", stub_dir / "editor",
             "--eval-script", stub_dir / "eval.sh", "--bench-script", stub_dir / "bench.sh", "--build-cmd", "cargo build --release",
             "--built-gg", stub_dir / "editor", "--docs-cmd", "true", "--gate-cmd", stub_dir / "gate.sh", "--skip-closeout", "--no-email",
