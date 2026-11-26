@@ -601,7 +601,16 @@ run_experiment() {
   mkdir -p "$expdir"
   if [[ -n "$again" ]]; then
     log "experiment $NNN: re-measuring ${again%%:*} (first measured as experiment ${again#*:}), no editor"
-    git -C "$ROOT" checkout -q "${again%%:*}" -- .
+    # Only the commit's own change: overlaying its whole tree would also
+    # undo every harness fix made since, which intake rightly rejects.
+    if ! git -C "$ROOT" cherry-pick -n "${again%%:*}" > "$SESSION_DIR/logs/$NNN-apply.log" 2>&1; then
+      git -C "$ROOT" cherry-pick --abort >/dev/null 2>&1 || true
+      restore_best
+      record_early gate_failed "the commit no longer applies cleanly on the current tree"
+      note gate_failed "" "re-measurement did not apply" "" "${again%%:*} conflicts with the current tree"
+      return 0
+    fi
+    git -C "$ROOT" update-ref -d CHERRY_PICK_HEAD >/dev/null 2>&1 || true
     cp "$SESSION_DIR/report/experiments/$(printf '%03d' "$((10#${again#*:}))")/hypothesis.md" "$hyp"
   else
     if [[ "$IDLE" -ge 3 ]]; then
