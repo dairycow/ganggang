@@ -26,7 +26,7 @@ The `bash` tool describes the run in a few environment variables (see [Configura
 | Turns | At most the parent's `max_turns`, when it has one |
 | Time | At most the parent's `max_seconds`, when it has one |
 | Bash ceiling | The nested run's own `bash` calls are bounded by `nested_bash_timeout_secs` (default 600) from its own [configuration](configuration.md#config-file), not the parent's `bash_timeout_secs` |
-| Hooks | The parent's, on or off. `--no-hooks` is ignored, with a warning |
+| Hooks | On or off as the parent's are: `--no-hooks` is ignored, with a warning. The files are those of the directory the nested run starts in, under the same [trusted projects](hooks.md#project-hooks) |
 | Model | The parent's current model, unless `-m` or `-P` is given |
 | Depth | One level: a nested run cannot start a nested run |
 | Session | A new session's header records the parent's session id as `parent_id`. A parent on `--no-session` keeps no session, so its nested runs record none |
@@ -37,7 +37,7 @@ A TUI boot ignores the variables, and so does a `!` command: both are yours to r
 
 ## The bash timeout
 
-A nested run lives inside the `bash` call that started it, so the call's `timeout_secs` still bounds the nested run as a whole. Its own `bash` commands are bounded by the longer `nested_bash_timeout_secs` (default 600) from its own [configuration](configuration.md#config-file) instead of the parent's `bash_timeout_secs`: nobody watches a nested run, so a nested `cargo test` or commit gate is not killed at 30 s. The call still needs room for the whole job: set `timeout_secs` on the call to at least as much, or pass `background: true`. With `background: true` the call returns at the limit, the nested run is kept as a [background job](tools.md#bash), and `wait_for` returns its output and exit code once it exits. A wait outlasts the ceiling, so one call can wait for a job for minutes: `wait_job` waits for a job by name, 600 s by default and up to 3600 s, and `wait_for` takes a `timeout_secs` budget past the ceiling when given one, and the ceiling otherwise. A wait reports a run still going with its output so far, and a later call keeps waiting.
+A nested run lives inside the `bash` call that started it, so the call's `timeout_secs` still bounds the nested run as a whole. Its own `bash` commands are bounded by the longer `nested_bash_timeout_secs` (default 600) from its own [configuration](configuration.md#config-file) instead of the parent's `bash_timeout_secs`: nobody watches a nested run, so a nested `cargo test` or commit gate is not killed at 300 s. The call still needs room for the whole job: set `timeout_secs` on the call to at least as much, or pass `background: true`. With `background: true` the call returns at the limit, the nested run is kept as a [background job](tools.md#bash), and `wait_for` returns its output and exit code once it exits. A wait outlasts the ceiling, so one call can wait for a job for minutes: `wait_job` waits for a job by name, 600 s by default and up to 3600 s, and `wait_for` takes a `timeout_secs` budget past the ceiling when given one, and the ceiling otherwise. A wait reports a run still going with its output so far, and a later call keeps waiting.
 
 Without `background: true`, when the limit is reached the whole process group is killed. The nested run's session file keeps the work it finished. A job kept with `background: true` ends when it finishes, when `stop` kills it, or when the session ends.
 

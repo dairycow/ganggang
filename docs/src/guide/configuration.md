@@ -21,7 +21,7 @@ max_tokens = 16384
 # context_window = 131072   # auto-probed on a local /health when unset
 # reasoning_effort = "high"         # empty string clears it
 # reasoning_budget_tokens = 8192    # 0 disables
-bash_timeout_secs = 30
+bash_timeout_secs = 300
 nested_bash_timeout_secs = 600
 max_retries = 5
 request_timeout_secs = 600
@@ -40,11 +40,12 @@ Top-level keys: `provider`, `model`, `base_url`, `api`, `auth`, `max_tokens`, `a
 - `compact_threshold_tokens` caps when auto-compaction triggers (for example `65536` on a local server with a fixed KV cache; `0` disables).
 - `max_turns` caps turns per run (`0` disables); `gg` nudges the model to wrap up at 80% of the budget.
 - `max_seconds` caps the wall-clock time of one run, in seconds (`0` disables). At 80% of the budget `gg` nudges the model to wrap up. Once the budget is spent, the next request tells the model to answer without tools and the run ends with that answer. A budget of under 5 s has no nudge. See [Run budgets](modes.md#run-budgets).
-- `bash_timeout_secs` is the ceiling for one `bash` call, in seconds (minimum `1`); a call's `timeout_secs` is clamped to it. A [nested run](delegation.md) started from `bash` lives inside that call, so the call's `timeout_secs` still bounds the nested run as a whole; `background: true` keeps the run as a [background job](tools.md#bash) past the ceiling.
+- `bash_timeout_secs` is the ceiling for one `bash` call, in seconds (minimum `1`); a `timeout_secs` larger than it is refused with the reason, and the command does not run. A [nested run](delegation.md) started from `bash` lives inside that call, so the call's `timeout_secs` still bounds the nested run as a whole; `background: true` keeps the run as a [background job](tools.md#bash) past the ceiling.
 - `nested_bash_timeout_secs` is the ceiling for one `bash` call inside a [nested run](delegation.md), in seconds (minimum `1`). Nobody watches a nested run, so its own commands get this ceiling (default `600`) instead of `bash_timeout_secs`.
 - `max_retries` sets the number of extra attempts for transient LLM failures (HTTP 408, 429, 5xx, timeouts, and dropped connections). Backoff starts at 1000 ms with jitter and doubles with each retry, up to 30 s; a `Retry-After` header overrides the backoff (also capped at 30 s). A stream that fails before its first output, such as a connection that drops or a body that ends empty, is retried on the same budget. Once any text has streamed, a cut answer is [continued](modes.md#truncated-responses) rather than retried, so nothing is shown twice. Set to `0` to disable retries. Other 4xx responses fail immediately. When every attempt fails, the run ends and the error is [recorded in the session](sessions-compaction.md#failed-runs).
 - `request_timeout_secs` sets the total timeout in seconds for a complete LLM request and response stream (minimum `1`). Responses exceeding this limit are cut off and partial text is kept (see [Output modes and export](modes.md#print-mode)).
 - `tools` is the allowlist of tools offered to the model (also `--tools read,grep`). Unknown names are an error. See [Tools](tools.md).
+- `trusted_projects` lists the directories whose project hooks files (`.gg/hooks.toml`) may load; read from `~/.gg/config.toml` only, each entry an absolute path or starting with `~/`. See [Project hooks](hooks.md#project-hooks).
 - `context_window` should match the server's real window: compaction and the footer's context percentage use it. When unset on a loopback URL, `gg` probes `/health` at startup for `max_context` (and `kv_resident` when `compact_threshold_tokens` is unset), adopting the model the server reports, and falls back to `/v1/models` when needed. `-m`, `GG_MODEL` and an explicit config model override the adopted one. See [Sessions and compaction](sessions-compaction.md).
 
 ## Providers
@@ -156,7 +157,7 @@ The `bash` tool sets `GG_NEST_DEPTH` and the five variables after it in every co
 | Path | Purpose |
 |---|---|
 | `~/.gg/config.toml`, `.gg/config.toml` | Configuration |
-| `~/.gg/hooks.toml` | [Hooks](hooks.md) (user level only) |
+| `~/.gg/hooks.toml`, `.gg/hooks.toml` | [Hooks](hooks.md); a project file loads only in a trusted project |
 | `~/.gg/AGENTS.md`, `AGENTS.md` | [Context files](context-and-skills.md#agentsmd) |
 | `~/.agents/skills/`, `.agents/skills/` | [Skills](context-and-skills.md#skills) |
 | `~/.gg/sessions/` | [Sessions](sessions-compaction.md), mode `0600` |

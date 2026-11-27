@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
-# Live gate for the hooks paths: runs the built gg against the provider you
-# configured, with a temp HOME and workspace. It checks the deny path, the
-# observe paths, the --no-hooks escape hatch, and that project hooks are
-# ignored. Set GG_LIVE_PROVIDER/GG_LIVE_MODEL to name a provider explicitly
-# (with a temp HOME, only environment configuration reaches gg).
-# Usage: scripts/hooks-live.sh  (from the repo root; cargo build first)
+# Live gate for the hooks paths: runs the built gg, with a temp HOME and
+# workspace, against the provider GG_LIVE_PROVIDER names (GG_LIVE_MODEL
+# optionally), and checks the deny path, the observe paths, the --no-hooks
+# escape hatch, that an untrusted project's hooks are ignored, and that a
+# trusted project's load. With a temp HOME only environment configuration
+# reaches gg, so a provider named only in ~/.gg/config.toml never gets
+# these prompts: name it, e.g. GG_LIVE_PROVIDER=strata.
+# Usage: scripts/hooks-live.sh  (from the repository root; cargo build first)
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -18,6 +20,16 @@ fi
 provider_args=""
 [[ -n "${GG_LIVE_PROVIDER:-}" ]] && provider_args+=" -P $GG_LIVE_PROVIDER"
 [[ -n "${GG_LIVE_MODEL:-}" ]] && provider_args+=" -m $GG_LIVE_MODEL"
+
+# Every run below uses a HOME with no config, so the provider has to reach
+# gg through the flags and the environment alone. Ask the same way once
+# here, so a missing provider fails at once instead of in every case.
+probe=$(mktemp -d)
+if ! HOME="$probe" "$GG" $provider_args --no-session -p 'reply with exactly: ok' >/dev/null 2>&1; then
+  echo "FAIL: no provider reaches gg from a HOME with no config: set GG_LIVE_PROVIDER (and export its key), e.g. GG_LIVE_PROVIDER=strata" >&2
+  rm -rf "$probe"; exit 1
+fi
+rm -rf "$probe"
 
 scratch=$(mktemp -d)
 trap 'rm -rf "$scratch"' EXIT
@@ -118,7 +130,7 @@ if [[ -e "$scratch/run-end" ]]; then
 fi
 echo "ok"
 
-echo "== 4. project hooks are ignored with a warning =="
+echo "== 4. an untrusted project's hooks are ignored with a warning =="
 mkdir -p "$work/.gg"
 cat > "$work/.gg/hooks.toml" <<EOF
 [[hooks]]
@@ -132,12 +144,49 @@ rm -f "$scratch/project-marker"
     >/dev/null 2>"$scratch/project-stderr"
 )
 if [[ -e "$scratch/project-marker" ]]; then
-  echo "FAIL: a project hook file ran" >&2
+  echo "FAIL: an untrusted project hook file ran" >&2
   exit 1
 fi
-if ! grep -q "project hooks (.gg/hooks.toml) are ignored" "$scratch/project-stderr"; then
+if ! grep -q "\.gg/hooks\.toml) are ignored until you trust $work" "$scratch/project-stderr"; then
   echo "FAIL: no project-hook warning on stderr" >&2
   cat "$scratch/project-stderr" >&2
+  exit 1
+fi
+echo "ok"
+
+echo "== 5. a trusted project's hooks load after the user's =="
+printf 'trusted_projects = ["%s"]\n' "$work" >"$home/.gg/config.toml"
+cat > "$work/.gg/hooks.toml" <<EOF
+[[hooks]]
+event = "post_tool"
+tools = ["read"]
+command = "touch $scratch/project-marker"
+
+[[hooks]]
+event = "run_end"
+command = "touch $scratch/project-end"
+EOF
+rm -f "$scratch/project-marker" "$scratch/project-end"
+(
+  cd "$work"
+  HOME="$home" "$GG" $provider_args --no-session --tools read -p \
+    "Read Cargo.toml from this directory and reply with just the version number." \
+    >/dev/null 2>"$scratch/trusted-stderr"
+)
+if ! grep -q "post_tool hook.*exit 1" "$scratch/trusted-stderr"; then
+  echo "FAIL: the user's post_tool hook did not fire beside the project's" >&2
+  cat "$scratch/trusted-stderr" >&2
+  exit 1
+fi
+for marker in project-marker project-end; do
+  if [[ ! -e "$scratch/$marker" ]]; then
+    echo "FAIL: the trusted project's $marker hook did not fire" >&2
+    exit 1
+  fi
+done
+if grep -q "are ignored" "$scratch/trusted-stderr"; then
+  echo "FAIL: a trusted project file was still reported ignored" >&2
+  cat "$scratch/trusted-stderr" >&2
   exit 1
 fi
 echo "ok"

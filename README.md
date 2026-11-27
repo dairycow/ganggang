@@ -40,7 +40,7 @@ export DEEPSEEK_API_KEY=...
 - **Tools**: `read`, `bash`, `edit`, `write`, plus `grep`, `find`, `ls` and `outline` for search and file structure. Every truncation is visible in the output, and tool failures are returned to the model as values rather than crashing the run.
 - **Skills**: drop an Agent Skills `SKILL.md` directory into `~/.agents/skills/` or `.agents/skills/`. Names and descriptions are advertised in the system prompt; the model reads the instructions when a task matches. `/skill <name>` forces one (arguments expand `@file` mentions).
 - **Delegation**: a `bash` command can start a headless `gg -p` subagent. Nested runs keep the parent's tools, hooks, model and limits, and record the parent in their session. The repository's `delegate` skill wraps the pattern: a read-only job runs in place, and a job that edits runs in a git worktree of its own, then is reviewed, gated and landed on `main` by fast-forward.
-- **Hooks**: `~/.gg/hooks.toml` runs one-shot `pre_tool`, `post_tool` and `run_end` shell commands with JSON on stdin; a `pre_tool` hook may deny. Hook failures log a warning and do not abort the run. `/hooks` lists; `--no-hooks` skips.
+- **Hooks**: `~/.gg/hooks.toml`, and a `.gg/hooks.toml` in a project you list in `trusted_projects`, run one-shot `pre_tool`, `post_tool` and `run_end` shell commands with JSON on stdin; a `pre_tool` hook may deny. Hook failures log a warning and do not abort the run. `/hooks` lists; `--no-hooks` skips.
 - **`@file` mentions**: `@src/main.rs` in the editor attaches the file's content to your message (text files, visible 50 KiB cap); `user@host` stays literal.
 - **Context files**: `~/.gg/AGENTS.md` plus `AGENTS.md` from the repo root to the cwd are loaded into the system prompt.
 - **Sessions**: append-only JSONL under `~/.gg/sessions/`. `gg -c` continues the newest for the directory; `--resume <id|prefix>` picks one; `--session-file <path>` targets an exact file; `--no-session` opts out. Torn tails and interrupted tool calls are repaired on resume.
@@ -56,7 +56,7 @@ Precedence: CLI flags > environment (`GG_PROVIDER`, `GG_BASE_URL`, `GG_MODEL`, `
 # provider = "glm-coding-plan"    # names it outright; unset, the first default you hold a key for wins
 max_tokens = 16384
 # context_window = 131072   # auto-probed on a local /health when unset
-bash_timeout_secs = 30
+bash_timeout_secs = 300
 nested_bash_timeout_secs = 600
 max_retries = 5           # extra attempts on a transient transport failure
 request_timeout_secs = 600  # whole-response timeout (a stream included)
