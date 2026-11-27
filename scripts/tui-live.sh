@@ -5,8 +5,10 @@
 # has no unit test — it needs a real tty.
 #
 # Usage: scripts/tui-live.sh    (from the repo root; cargo build --release first)
-# Needs: tmux, bash, stty, a configured provider (set GG_LIVE_PROVIDER to
-# name one explicitly); nvim for four cases, run without its config.
+# Needs: tmux, bash, stty, and a provider that works from a HOME with no
+# config: set GG_LIVE_PROVIDER to name one (a keyless local preset such as
+# strata, or a cloud one with its key exported); nvim for four cases, run
+# without its config.
 #
 # Every case gets a tmux server of its own, on a socket under this script's
 # temp directory — never the user's server. tmux options are server-wide
@@ -253,7 +255,16 @@ chmod +x "$FAKE" "$WORK/launch.sh"
 echo "== 0. What the test needs =="
 if [[ ! -x "$GG" ]]; then echo "FAIL: $GG not built (cargo build --release)" >&2; exit 1; fi
 for tool in tmux stty pgrep readlink; do command -v "$tool" >/dev/null || { echo "FAIL: $tool is needed" >&2; exit 1; }; done
-if ! "$GG" $LIVE_ARGS --list-models >/dev/null; then echo "FAIL: gg cannot list its providers (check ~/.gg/config.toml)" >&2; exit 1; fi
+# Each case runs under a HOME with no config (see launch.sh), so the
+# provider has to reach gg through the flags and the environment alone.
+# Ask the same way here: a provider only ~/.gg/config.toml names would
+# pass a check made with the real HOME, and then every case would fail.
+probe=$(mktemp -d)
+if ! HOME="$probe" "$GG" $LIVE_ARGS --no-session -p 'reply with exactly: ok' >/dev/null 2>&1; then
+  echo "FAIL: no provider reaches gg from a HOME with no config: set GG_LIVE_PROVIDER (and export its key), e.g. GG_LIVE_PROVIDER=strata" >&2
+  rm -rf "$probe"; exit 1
+fi
+rm -rf "$probe"
 command -v nvim >/dev/null || echo "note: no nvim — cases B, C, L and M are skipped"
 first_drafts=$(draft_dirs)
 echo "ok"
