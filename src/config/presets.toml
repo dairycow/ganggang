@@ -4,15 +4,19 @@
 # remove a preset outright with `[providers.<name>] disabled = true`.
 #
 # These values are defaults, not user overrides — a preset's
-# `context_window`/`compact_threshold_tokens` never count as explicit, so
-# `strata` keeps probing `/health`.
+# `context_window`/`compact_threshold_tokens` never count as explicit, so a
+# local preset keeps probing `/health`.
 
 # Providers tried in order when no flag, environment variable or config file
 # names one: the first you hold a key for wins. Each provider's own `model`
 # picks its model, so the shipped default model is the chosen line plus that
-# one.
-default_provider = ["glm-coding-plan", "strata"]
+# one. Local presets are opt-in: `-P strata`, `GG_PROVIDER=strata`, or a
+# `provider = "strata"` key. They are not ranked here while local models
+# are not a default.
+default_provider = ["glm-coding-plan"]
 
+# A local server on the loopback interface, selected by name. It stays out
+# of `default_provider` so a machine with no local server never waits on one.
 [providers.strata]
 base_url = "http://127.0.0.1:8080/v1"
 api = "open-ai-completions"

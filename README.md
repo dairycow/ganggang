@@ -4,7 +4,7 @@ A small, sharp agentic harness in Rust. One agent loop, eight tools, and a termi
 
 **[Read the user guide](https://ganggang.io)**
 
-`gg` defaults to the `glm-coding-plan` preset and its `glm-5.3-flash` model while you hold a key for it (`ZHIPU_API_KEY`, `GG_API_KEY` or one in your config), and to a local [Strata](https://github.com/Niko1221/Strata) server otherwise. It also speaks OpenAI Chat Completions and Anthropic Messages endpoints, with built-in provider presets and custom `[providers.<name>]` configs.
+`gg` is provider-agnostic. It speaks OpenAI Chat Completions and Anthropic Messages, ships presets for Z.ai's coding plan, OpenCode, DeepSeek and OpenRouter, and runs against any OpenAI-compatible server through a custom `[providers.<name>]` config. With no provider named, it starts on `glm-coding-plan` (`glm-5.3-flash`) while you hold a key for it (`ZHIPU_API_KEY`, `GG_API_KEY` or one in your config); name another with `-P`, `GG_PROVIDER`, or a `provider` key.
 
 ## Install and run
 
@@ -20,18 +20,18 @@ cargo build --release
 ./target/release/gg -p "…"     # one-shot print mode
 ```
 
-With a Z.ai coding plan key, the default provider is ready to use:
+With a Z.ai coding plan key, the shipped default provider is ready to use:
 
 ```sh
 export ZHIPU_API_KEY=...         # https://z.ai
 ./target/release/gg --list-models
 ```
 
-Without the key, `gg` starts on a local Strata server instead. With the key, select Strata with `gg -P strata`:
+Any other provider: export its key and name it. Local OpenAI-compatible servers, the shipped `strata` preset included, are opt-in.
 
 ```sh
-strata launch
-curl -s 127.0.0.1:8080/health
+export DEEPSEEK_API_KEY=...
+./target/release/gg -P deepseek
 ```
 
 ## What it does
@@ -55,16 +55,12 @@ Precedence: CLI flags > environment (`GG_PROVIDER`, `GG_BASE_URL`, `GG_MODEL`, `
 # ~/.gg/config.toml
 # provider = "glm-coding-plan"    # names it outright; unset, the first default you hold a key for wins
 max_tokens = 16384
-# context_window = 131072   # auto-probed from Strata /health when unset
+# context_window = 131072   # auto-probed on a local /health when unset
 bash_timeout_secs = 30
 nested_bash_timeout_secs = 600
 max_retries = 5           # extra attempts on a transient transport failure
 request_timeout_secs = 600  # whole-response timeout (a stream included)
 tools = ["read", "bash", "edit", "write", "grep", "find", "ls", "outline"]
-
-[providers.strata]
-base_url = "http://127.0.0.1:8080/v1"
-model = "qwen3.8-flash-next-iq3_s"
 
 [providers.deepseek]
 model = "deepseek-flash"
@@ -81,8 +77,8 @@ Like pi, `gg` does not prompt for tool permissions. The `bash` tool and hooks ru
 cargo fmt --all && cargo test && cargo clippy --all-targets -- -D warnings
 git config core.hooksPath .githooks   # once per clone: gate commits with scripts/pre-commit-check.sh
 scripts/pre-commit-check.sh           # the commit gate: fmt check, clippy, tests
-scripts/smoke.sh            # live acceptance against a running Strata (print mode)
-scripts/eval.sh             # local-compute eval suite (tool discipline, tokens, latency)
+scripts/smoke.sh            # live acceptance against the provider you configure (print mode)
+scripts/eval.sh             # on-demand eval against a local OpenAI-compatible server
 scripts/hooks-live.sh       # hooks: deny path, observe paths, --no-hooks, project hooks
 scripts/tui-live.sh         # the TUI's terminal hand-off through tmux
 scripts/watch-live.sh       # --watch: rebuild, re-exec, session continuity, draft carry

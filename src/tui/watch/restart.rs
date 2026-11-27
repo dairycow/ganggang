@@ -278,7 +278,7 @@ mod tests {
         let original = argv(&[
             "--watch",
             "-P",
-            "strata",
+            "deepseek",
             "--model=old",
             "--resume",
             "abcd1234",
@@ -300,7 +300,7 @@ mod tests {
         // The new process reads the spec through `apply_cli`, which takes
         // the first segment as the provider, so a vendor prefix that is
         // also a provider name has to stay part of the model.
-        let original = argv(&["--watch", "-P", "strata"]);
+        let original = argv(&["--watch", "-P", "glm-coding-plan"]);
         for (provider, model) in [
             ("deepseek", "deepseek-flash"),
             ("openrouter", "upstage/solar-mini-4-5"),

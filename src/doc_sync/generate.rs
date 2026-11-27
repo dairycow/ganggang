@@ -104,7 +104,7 @@ pub(super) fn providers_reference() -> String {
         })
         .collect();
     let mut out = format!(
-        "{HEADER}\n# Providers and models\n\nBuilt-in provider presets, generated from the provider table. `zai-coding-plan` is an alias for `glm-coding-plan`. Custom providers are covered in [Configuration](../guide/configuration.md).\n\nShipped default, when no flag, environment variable or config file names a provider: the first of these you hold a key for, in order: {}. `GG_API_KEY`, or an `api_key` in the config, counts as the key for any of them. With a `base_url` key or `GG_BASE_URL` and no provider named, no key of a provider's own is sent to that address: `gg` takes the first default that neither needs nor holds a key.\n\n",
+        "{HEADER}\n# Providers and models\n\nBuilt-in provider presets, generated from the provider table. `zai-coding-plan` is an alias for `glm-coding-plan`. Custom providers are covered in [Configuration](../guide/configuration.md).\n\nShipped default, when no flag, environment variable or config file names a provider: the first of these you hold a key for, in order: {}. `GG_API_KEY`, or an `api_key` in the config, counts as the key for any of them. Local presets are not ranked defaults: select one by name with `-P`, `GG_PROVIDER`, or a `provider` key. With a `base_url` key or `GG_BASE_URL` and no provider named, no key of a provider's own is sent to that address: `gg` takes the first default that neither needs nor holds a key.\n\n",
         ranked.join(", ")
     );
     out.push_str("| Provider | Default model | Wire API | API key variable | Base URL | Max tokens | Context window |\n|---|---|---|---|---|---|---|\n");
@@ -114,9 +114,7 @@ pub(super) fn providers_reference() -> String {
             code(&p.name),
             code(&p.default_model),
             code(p.api.as_str()),
-            p.api_key_env
-                .as_deref()
-                .map_or("none (local)".to_string(), code),
+            p.api_key_env.as_deref().map_or("none".to_string(), code),
             code(&p.base_url),
             p.max_tokens,
             p.context_window,

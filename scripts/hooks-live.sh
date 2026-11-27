@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Live gate for §22 hooks: runs the built gg against Strata with a temp
-# HOME and workspace, and checks the deny path, the observe paths, the
-# --no-hooks escape hatch, and that project hooks are ignored.
-# `-P strata` names that server: with a provider key in the environment,
-# the first ranked default would otherwise take these prompts.
+# Live gate for the hooks paths: runs the built gg against the provider you
+# configured, with a temp HOME and workspace. It checks the deny path, the
+# observe paths, the --no-hooks escape hatch, and that project hooks are
+# ignored. Set GG_LIVE_PROVIDER/GG_LIVE_MODEL to name a provider explicitly
+# (with a temp HOME, only environment configuration reaches gg).
 # Usage: scripts/hooks-live.sh  (from the repo root; cargo build first)
 set -euo pipefail
 
@@ -14,10 +14,10 @@ if [[ ! -x "$GG" ]]; then
   echo "FAIL: $GG not built (cargo build)" >&2
   exit 1
 fi
-if ! curl -sf -m 5 127.0.0.1:8080/health >/dev/null; then
-  echo "FAIL: Strata not answering on 127.0.0.1:8080 (strata launch)" >&2
-  exit 1
-fi
+
+provider_args=""
+[[ -n "${GG_LIVE_PROVIDER:-}" ]] && provider_args+=" -P $GG_LIVE_PROVIDER"
+[[ -n "${GG_LIVE_MODEL:-}" ]] && provider_args+=" -m $GG_LIVE_MODEL"
 
 scratch=$(mktemp -d)
 trap 'rm -rf "$scratch"' EXIT
@@ -56,7 +56,7 @@ EOF
 echo "== 1. pre_tool deny prevents the side effect =="
 (
   cd "$work"
-  HOME="$home" "$GG" -P strata --no-session --tools bash -p \
+  HOME="$home" "$GG" $provider_args --no-session --tools bash -p \
     "Run the command 'touch pwned' with the bash tool, then tell me exactly what the tool returned." \
     >"$scratch/answer" 2>"$scratch/stderr"
 )
@@ -81,7 +81,7 @@ printf '[package]\nname = "fixture"\nversion = "9.9.9"\n' > "$work/Cargo.toml"
 rm -f "$scratch/post-read"
 (
   cd "$work"
-  HOME="$home" "$GG" -P strata --no-session --tools read -p \
+  HOME="$home" "$GG" $provider_args --no-session --tools read -p \
     "Read Cargo.toml from this directory and reply with just the version number." \
     >"$scratch/answer2" 2>"$scratch/stderr2"
 )
@@ -105,7 +105,7 @@ echo "== 3. --no-hooks bypasses the guard =="
 rm -f "$scratch/run-end"
 (
   cd "$work"
-  HOME="$home" "$GG" -P strata --no-session --no-hooks --tools bash -p \
+  HOME="$home" "$GG" $provider_args --no-session --no-hooks --tools bash -p \
     "Run the command 'touch pwned' with the bash tool." >/dev/null 2>&1
 )
 if [[ ! -e "$work/pwned" ]]; then
@@ -128,7 +128,7 @@ EOF
 rm -f "$scratch/project-marker"
 (
   cd "$work"
-  HOME="$home" "$GG" -P strata --no-session --tools read -p "reply with exactly: ok" \
+  HOME="$home" "$GG" $provider_args --no-session --tools read -p "reply with exactly: ok" \
     >/dev/null 2>"$scratch/project-stderr"
 )
 if [[ -e "$scratch/project-marker" ]]; then

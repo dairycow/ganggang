@@ -82,8 +82,8 @@ struct Cli {
     #[arg(long, conflicts_with_all = ["prompt", "prompt_positional", "export"])]
     watch: bool,
 
-    /// Provider preset or configured provider name (e.g. "strata",
-    /// "glm-coding-plan", "opencode-go", "deepseek", "openrouter").
+    /// Provider preset or configured provider name (e.g. "glm-coding-plan",
+    /// "opencode-go", "deepseek", "openrouter", "strata").
     #[arg(short = 'P', long)]
     provider: Option<String>,
 
@@ -109,7 +109,7 @@ struct Cli {
     #[arg(long = "reasoning-effort", value_name = "EFFORT")]
     reasoning_effort: Option<String>,
 
-    /// Cap thinking/reasoning tokens per turn (Strata/local backends). 0 disables any preset cap.
+    /// Cap thinking/reasoning tokens per turn. 0 disables any preset cap.
     #[arg(long = "thinking-budget", value_name = "TOKENS")]
     thinking_budget: Option<u32>,
 
@@ -196,7 +196,7 @@ async fn main() -> anyhow::Result<()> {
                 row.has_key
             };
             let key_status = if !row.needs_key {
-                "local"
+                "keyless"
             } else if has_key {
                 "ok"
             } else {

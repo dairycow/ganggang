@@ -32,7 +32,7 @@ Options:
       --watch
           Development mode: watch the ganggang sources, rebuild on change, and re-exec the new binary on the same session
   -P, --provider <PROVIDER>
-          Provider preset or configured provider name (e.g. "strata", "glm-coding-plan", "opencode-go", "deepseek", "openrouter")
+          Provider preset or configured provider name (e.g. "glm-coding-plan", "opencode-go", "deepseek", "openrouter", "strata")
   -m, --model <MODEL>
           Model id or `provider/model` (overrides config and provider default)
       --list-models
@@ -42,7 +42,7 @@ Options:
       --reasoning-effort <EFFORT>
           Reasoning effort sent to supporting endpoints (e.g. "low", "medium", "high", "xhigh", "none"). Pass "" to clear a provider preset's default
       --thinking-budget <TOKENS>
-          Cap thinking/reasoning tokens per turn (Strata/local backends). 0 disables any preset cap
+          Cap thinking/reasoning tokens per turn. 0 disables any preset cap
       --max-turns <N>
           Maximum turns per run (0 disables). Soft wrap-up nudge at 80% of budget. A nested run cannot exceed its parent's
       --max-seconds <SECS>
@@ -68,12 +68,12 @@ Options:
 | `<PROMPT>` | Positional prompt, the `--mode json` spelling: gg --mode json "…" |  |  |
 | `--export <SESSION [OUT_HTML]>` | Export a session to a single self-contained HTML file and exit. SESSION is a file path or the id/8-hex prefix `--resume` takes; OUT_HTML defaults to `&lt;session-stem>.html` in the cwd |  |  |
 | `--watch` | Development mode: watch the ganggang sources, rebuild on change, and re-exec the new binary on the same session |  |  |
-| `-P, --provider <PROVIDER>` | Provider preset or configured provider name (e.g. "strata", "glm-coding-plan", "opencode-go", "deepseek", "openrouter") |  |  |
+| `-P, --provider <PROVIDER>` | Provider preset or configured provider name (e.g. "glm-coding-plan", "opencode-go", "deepseek", "openrouter", "strata") |  |  |
 | `-m, --model <MODEL>` | Model id or `provider/model` (overrides config and provider default) |  |  |
 | `--list-models` | List configured providers and models (probing local servers), then exit |  |  |
 | `--no-hooks` | Skip user hooks for this run, including the hooks file and the project-file warning. Ignored in a nested run, which keeps its parent's hooks |  |  |
 | `--reasoning-effort <EFFORT>` | Reasoning effort sent to supporting endpoints (e.g. "low", "medium", "high", "xhigh", "none"). Pass "" to clear a provider preset's default |  |  |
-| `--thinking-budget <TOKENS>` | Cap thinking/reasoning tokens per turn (Strata/local backends). 0 disables any preset cap |  |  |
+| `--thinking-budget <TOKENS>` | Cap thinking/reasoning tokens per turn. 0 disables any preset cap |  |  |
 | `--max-turns <N>` | Maximum turns per run (0 disables). Soft wrap-up nudge at 80% of budget. A nested run cannot exceed its parent's |  |  |
 | `--max-seconds <SECS>` | Maximum wall-clock seconds per run (0 disables). Soft wrap-up nudge at 80% of budget. A nested run cannot exceed its parent's |  |  |
 | `--session-file <PATH>` | Persist and/or resume this exact session JSONL file path |  |  |

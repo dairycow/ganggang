@@ -519,6 +519,25 @@ pub fn merge(
     project_toml: Option<&str>,
     env: &[(String, String)],
 ) -> anyhow::Result<Config> {
+    merge_ranked(
+        defaults,
+        user_toml,
+        project_toml,
+        env,
+        &providers::default_provider_order(),
+    )
+}
+
+/// [`merge`] over an explicit ranked default order. The shipped order is data
+/// (`default_provider` in `presets.toml`); tests pass an order of their own so
+/// ranking is not coupled to which presets happen to ship.
+fn merge_ranked(
+    defaults: Config,
+    user_toml: Option<&str>,
+    project_toml: Option<&str>,
+    env: &[(String, String)],
+    ranked_order: &[String],
+) -> anyhow::Result<Config> {
     let user = parse_layer(user_toml, "user config (~/.gg/config.toml)")?;
     let project = parse_layer(project_toml, "project config (.gg/config.toml)")?;
 
@@ -542,7 +561,7 @@ pub fn merge(
         || env_value(env, "GG_BASE_URL").is_some_and(|u| !u.trim().is_empty());
     let named = pick(&user.provider, &project.provider)
         .map(|p| providers::canonical_provider_name(&p).to_string());
-    let ranked = ranked_default(&providers, generic_key, own_server);
+    let ranked = ranked_default(&providers, ranked_order, generic_key, own_server);
     // The file names no provider: the first ranked default you can use, and
     // the file's flat keys then apply to it.
     let file_provider = named.clone().unwrap_or_else(|| ranked.provider.clone());
@@ -731,15 +750,14 @@ struct Ranked {
     refused: bool,
 }
 
-/// The provider nothing else names: the first of the shipped ranked defaults
-/// ([`providers::default_provider_order`]) that config left in place and
-/// you can use, with the providers passed over to reach it.
+/// The provider nothing else names: the first of `ranked` that config left in
+/// place and you can use, with the providers passed over to reach it.
 fn ranked_default(
     providers: &BTreeMap<String, ProviderConfig>,
+    ranked: &[String],
     generic_key: bool,
     own_server: bool,
 ) -> Ranked {
-    let ranked = providers::default_provider_order();
     let present: Vec<&ProviderConfig> = ranked
         .iter()
         .filter_map(|name| providers.get(name))

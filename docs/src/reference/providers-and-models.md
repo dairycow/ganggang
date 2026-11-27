@@ -4,7 +4,7 @@
 
 Built-in provider presets, generated from the provider table. `zai-coding-plan` is an alias for `glm-coding-plan`. Custom providers are covered in [Configuration](../guide/configuration.md).
 
-Shipped default, when no flag, environment variable or config file names a provider: the first of these you hold a key for, in order: `glm-coding-plan` (model `glm-5.3-flash`, needs `ZHIPU_API_KEY`), `strata` (model `qwen3.8-flash-next-iq3_s`, needs no key). `GG_API_KEY`, or an `api_key` in the config, counts as the key for any of them. With a `base_url` key or `GG_BASE_URL` and no provider named, no key of a provider's own is sent to that address: `gg` takes the first default that neither needs nor holds a key.
+Shipped default, when no flag, environment variable or config file names a provider: the first of these you hold a key for, in order: `glm-coding-plan` (model `glm-5.3-flash`, needs `ZHIPU_API_KEY`). `GG_API_KEY`, or an `api_key` in the config, counts as the key for any of them. Local presets are not ranked defaults: select one by name with `-P`, `GG_PROVIDER`, or a `provider` key. With a `base_url` key or `GG_BASE_URL` and no provider named, no key of a provider's own is sent to that address: `gg` takes the first default that neither needs nor holds a key.
 
 | Provider | Default model | Wire API | API key variable | Base URL | Max tokens | Context window |
 |---|---|---|---|---|---|---|
@@ -12,7 +12,7 @@ Shipped default, when no flag, environment variable or config file names a provi
 | `glm-coding-plan` | `glm-5.3-flash` | `openai-completions` | `ZHIPU_API_KEY` | `https://api.z.ai/api/coding/paas/v4` | 16384 | 1000000 |
 | `opencode-go` | `deepseek-v4.1-flash` | `openai-completions` | `OPENCODE_API_KEY` | `https://opencode.ai/inference/go/openai/v1` | 16384 | 1000000 |
 | `openrouter` | `upstage/solar-mini-4-5` | `openai-completions` | `OPENROUTER_API_KEY` | `https://openrouter.ai/api/v1` | 16384 | 131072 |
-| `strata` | `qwen3.8-flash-next-iq3_s` | `openai-completions` | none (local) | `http://127.0.0.1:8080/v1` | 16384 | 131072 |
+| `strata` | `qwen3.8-flash-next-iq3_s` | `openai-completions` | none | `http://127.0.0.1:8080/v1` | 16384 | 131072 |
 
 ## deepseek
 

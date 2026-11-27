@@ -25,9 +25,11 @@ cargo build --release
 
 `gg` targets Unix-like systems: it uses `bash`, process groups, and `kill`.
 
-## Pick a backend
+## Choose a provider
 
-### Cloud: glm-coding-plan (default)
+`gg` has no required backend. It ships presets and accepts any endpoint that speaks OpenAI Chat Completions or Anthropic Messages. Pick one with `-P`, `GG_PROVIDER`, or a `provider` key in `~/.gg/config.toml`.
+
+### Shipped default: glm-coding-plan
 
 With `ZHIPU_API_KEY` set, `gg` starts on the `glm-coding-plan` preset with the `glm-5.3-flash` model. Export the key and go:
 
@@ -46,16 +48,21 @@ export OPENROUTER_API_KEY=...    # openrouter
 gg -P deepseek
 ```
 
-`gg --list-models` marks the active model with `*` and shows `ok`, `no key`, or `local` for each row. The full table is in [Providers & Models](reference/providers-and-models.md).
+`gg --list-models` marks the active model with `*` and shows `ok`, `no key`, or `keyless` for each row. The full table is in [Providers & Models](reference/providers-and-models.md).
 
-### Local: Strata
+### A local or self-hosted server
 
-```sh
-strata launch
-curl -s 127.0.0.1:8080/health
-gg -P strata                 # only needed while you hold a key for glm-coding-plan
+Point `gg` at any OpenAI-compatible server under `[providers.<name>]`:
+
+```toml
+# ~/.gg/config.toml
+provider = "local"
+
+[providers.local]
+base_url = "http://127.0.0.1:8080/v1"
+model = "my-model"
 ```
 
-`gg` uses Strata whenever you hold no key for `glm-coding-plan` (`ZHIPU_API_KEY`, `GG_API_KEY` or one in your config), and says so on stderr when that passes it over. With a key held, `-P strata` selects Strata.
+On a loopback endpoint, `gg` reads `context_window` and the loaded model from `/health` when it has one, falling back to `/v1/models`, unless `-m`, `GG_MODEL` or the config names them explicitly. `gg --list-models` also shows the models a loopback OpenAI-compatible server reports, with their status, and the TUI's `/model` list refreshes from the same probe in the background.
 
-`gg` expects Strata at `http://127.0.0.1:8080/v1`, auto-adopts whichever model Strata has loaded, and reads `context_window` from `/health` (unless overridden in config or via `-m`/`GG_MODEL`). `gg --list-models` also probes `GET /v1/models` on `strata` and any local OpenAI-compatible provider (such as `llama-server --models-preset`) to list available models and their status, and the TUI's `/model` list refreshes from the same probe in the background. See [Configuration](guide/configuration.md).
+The shipped `strata` preset points at `http://127.0.0.1:8080/v1`. It is opt-in: select it with `gg -P strata`. See [Configuration](guide/configuration.md).

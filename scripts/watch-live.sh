@@ -4,7 +4,7 @@
 #
 #   scripts/watch-live.sh
 #
-# Three things are asserted, with no model calls and no Strata:
+# Three things are asserted, with no model calls and no provider:
 #   1. `--watch` boots, materializes the session file, and shows the
 #      profile in the footer.
 #   2. Touching a source file rebuilds and re-execs the NEW binary, and the

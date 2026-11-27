@@ -21,7 +21,7 @@ The digest redacts known token shapes (API keys, Bearer tokens, private-key bloc
 
 ## The improvement loop
 
-`scripts/improve-loop.sh` is an eval-gated hill climb over the agent's behaviour. It needs a clean working tree, a branch other than `main` or `master` unless `--allow-main`, a built binary, and a running Strata server for the eval suites. Each iteration:
+`scripts/improve-loop.sh` is an eval-gated hill climb over the agent's behaviour. It needs a clean working tree, a branch other than `main` or `master` unless `--allow-main`, a built binary, and a reachable OpenAI-compatible server for the eval suites. `scripts/eval.sh` defaults to a local server; set `EVAL_PROVIDER` and `EVAL_BASE_URL` for another. Each iteration:
 
 1. captures a baseline with `scripts/eval.sh`, retaining sessions;
 2. digests the baseline sessions for friction;

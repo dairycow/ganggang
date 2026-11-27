@@ -55,11 +55,12 @@ enum HealthProbe {
     Unreachable,
 }
 
-/// Probe `/health` on local/Strata endpoints to fill `context_window`,
-/// `compact_threshold_tokens`, and (for Strata) the currently loaded model
-/// when not explicitly configured, falling back to `/v1/models` if needed.
+/// Probe `/health` on local endpoints to fill `context_window`,
+/// `compact_threshold_tokens`, and the loaded model when not explicitly
+/// configured, falling back to `/v1/models` if needed. Any loopback endpoint
+/// is eligible: no provider is special-cased.
 pub async fn maybe_probe_local_health(endpoint: &mut crate::config::Endpoint) {
-    if endpoint.provider != "strata" && !is_local_url(&endpoint.base_url) {
+    if !is_local_url(&endpoint.base_url) {
         return;
     }
     if endpoint.context_window_explicit
@@ -85,7 +86,6 @@ pub async fn maybe_probe_local_health(endpoint: &mut crate::config::Endpoint) {
                 endpoint.compact_threshold_tokens = Some(kv);
             }
             if !endpoint.model_explicit
-                && (endpoint.provider == "strata" || info.service.as_deref() == Some("strata"))
                 && let Some(m) = info
                     .model
                     .as_deref()
@@ -99,15 +99,15 @@ pub async fn maybe_probe_local_health(endpoint: &mut crate::config::Endpoint) {
         HealthProbe::HttpOther => {}
     }
 
-    let need_strata_model = !endpoint.model_explicit && endpoint.provider == "strata" && !got_model;
+    let need_model = !endpoint.model_explicit && !got_model;
     let need_ctx = !endpoint.context_window_explicit && !got_ctx;
-    if (need_strata_model || need_ctx) && endpoint.api == ApiKind::OpenAiCompletions {
+    if (need_model || need_ctx) && endpoint.api == ApiKind::OpenAiCompletions {
         let Some(models) =
             super::discovery::probe_models(&endpoint.base_url, endpoint.api_key.as_deref()).await
         else {
             return;
         };
-        if need_strata_model {
+        if need_model {
             let picked = models
                 .iter()
                 .find(|m| m.status.as_deref() == Some("loaded"))
@@ -117,9 +117,10 @@ pub async fn maybe_probe_local_health(endpoint: &mut crate::config::Endpoint) {
             }
         }
         if need_ctx {
-            let matched = models.iter().find(|m| m.id == endpoint.model).or_else(|| {
-                (endpoint.provider == "strata" && models.len() == 1).then(|| &models[0])
-            });
+            let matched = models
+                .iter()
+                .find(|m| m.id == endpoint.model)
+                .or_else(|| (models.len() == 1).then(|| &models[0]));
             if let Some(ctx) = matched.and_then(|m| m.context_window).filter(|&c| c > 0) {
                 endpoint.context_window = ctx;
             }
@@ -165,6 +166,21 @@ mod tests {
     use std::io::{Read, Write};
     use std::net::TcpListener;
 
+    /// A loopback endpoint with a provider name of this test's own, so the
+    /// probe is exercised without a shipped local preset.
+    fn local_endpoint(addr: &std::net::SocketAddr) -> crate::config::Endpoint {
+        let mut ep = crate::config::Config::default().active_endpoint();
+        ep.provider = "local-test".into();
+        ep.base_url = format!("http://{addr}/v1");
+        ep.api = ApiKind::OpenAiCompletions;
+        ep.api_key = None;
+        ep.api_key_env = None;
+        ep.context_window_explicit = false;
+        ep.compact_threshold_explicit = false;
+        ep.model_explicit = false;
+        ep
+    }
+
     #[test]
     fn health_url_and_local_url_detection() {
         assert_eq!(
@@ -201,17 +217,14 @@ mod tests {
             );
             s.write_all(resp.as_bytes()).unwrap();
         });
-        let mut ep = crate::config::Config::default().active_endpoint();
-        ep.base_url = format!("http://{addr}/v1");
-        ep.context_window_explicit = false;
-        ep.compact_threshold_explicit = false;
+        let mut ep = local_endpoint(&addr);
         maybe_probe_local_health(&mut ep).await;
         assert_eq!(ep.context_window, 262_144);
         assert_eq!(ep.compact_threshold_tokens, Some(98_304));
     }
 
     #[tokio::test]
-    async fn probe_health_parses_strata_and_handles_failures() {
+    async fn probe_health_parses_a_local_payload_and_handles_failures() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         std::thread::spawn(move || {
@@ -245,7 +258,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn maybe_probe_local_health_adopts_strata_model_unless_explicit() {
+    async fn maybe_probe_local_health_adopts_the_health_model_unless_explicit() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         std::thread::spawn(move || {
@@ -264,20 +277,14 @@ mod tests {
             }
         });
 
-        // These are Strata's `/health` answers, so the endpoints are
-        // Strata's own, not whatever the first shipped choice is.
-        let all = crate::config::Config::default();
-        let strata = all.providers.get("strata").unwrap();
-        let mut ep = strata.resolve(None);
-        ep.base_url = format!("http://{addr}/v1");
-        ep.model_explicit = false;
-        ep.context_window_explicit = false;
+        // The probe reads the model from any local `/health`, not one
+        // provider's; these are the two endpoints of the same local server.
+        let mut ep = local_endpoint(&addr);
         maybe_probe_local_health(&mut ep).await;
         assert_eq!(ep.model, "inkling-2-mini-sq-15");
         assert_eq!(ep.context_window, 32_768);
 
-        let mut explicit_ep = strata.resolve(None);
-        explicit_ep.base_url = format!("http://{addr}/v1");
+        let mut explicit_ep = local_endpoint(&addr);
         explicit_ep.model = "my-forced-model".into();
         explicit_ep.model_explicit = true;
         maybe_probe_local_health(&mut explicit_ep).await;
@@ -285,7 +292,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn maybe_probe_local_health_falls_back_to_v1_models_for_ctx_and_strata() {
+    async fn maybe_probe_local_health_falls_back_to_v1_models_for_ctx_and_model() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         std::thread::spawn(move || {
@@ -308,26 +315,16 @@ mod tests {
             }
         });
 
-        let mut custom_ep = crate::config::Config::default().active_endpoint();
-        custom_ep.provider = "llama-cpp".into();
+        let mut custom_ep = local_endpoint(&addr);
         custom_ep.model = "gemma4-26b-200k".into();
         custom_ep.model_explicit = true;
-        custom_ep.context_window_explicit = false;
-        custom_ep.base_url = format!("http://{addr}/v1");
         maybe_probe_local_health(&mut custom_ep).await;
         assert_eq!(custom_ep.model, "gemma4-26b-200k");
         assert_eq!(custom_ep.context_window, 200_000);
 
-        let mut strata_ep = crate::config::Config::default()
-            .providers
-            .get("strata")
-            .expect("built-in strata provider")
-            .resolve(None);
-        strata_ep.base_url = format!("http://{addr}/v1");
-        strata_ep.model_explicit = false;
-        strata_ep.context_window_explicit = false;
-        maybe_probe_local_health(&mut strata_ep).await;
-        assert_eq!(strata_ep.model, "gemma4-26b-200k");
-        assert_eq!(strata_ep.context_window, 200_000);
+        let mut adopted_ep = local_endpoint(&addr);
+        maybe_probe_local_health(&mut adopted_ep).await;
+        assert_eq!(adopted_ep.model, "gemma4-26b-200k");
+        assert_eq!(adopted_ep.context_window, 200_000);
     }
 }

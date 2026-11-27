@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Local-compute eval suite: runs deterministic tasks against a live Strata
+# Eval suite: runs deterministic tasks against a live OpenAI-compatible
 # server in isolated temp workspaces and reports functional pass/fail plus
-# tool-discipline & token-efficiency metrics.
+# tool-discipline and token-efficiency metrics. It is an on-demand local
+# benchmark, not part of the commit gate.
 #
 # Suites: core (T1 to T9), heldout (H1 to H3), all (both).
 # Sessions land in $SCRATCH by default; set EVAL_SESSIONS_DIR to persist
@@ -9,6 +10,7 @@
 #
 # Usage:
 #   scripts/eval.sh
+#   EVAL_PROVIDER=llama-cpp EVAL_BASE_URL=http://127.0.0.1:8000/v1 scripts/eval.sh
 #   EVAL_SUITE=heldout GG_BIN=./target/release/gg EVAL_OUT=/tmp/eval.jsonl scripts/eval.sh
 #
 # EVAL_ROOT is internal: improve-loop.sh sets it when running a pristine copy
@@ -21,6 +23,7 @@ ROOT="${EVAL_ROOT:-$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." >/dev/null 2>&
 GG_BIN="${GG_BIN:-$ROOT/target/debug/gg}"
 EVAL_TIMEOUT="${EVAL_TIMEOUT:-180}"
 EVAL_MAX_TURNS="${EVAL_MAX_TURNS:-25}"
+EVAL_PROVIDER="${EVAL_PROVIDER:-strata}"
 EVAL_BASE_URL="${EVAL_BASE_URL:-http://127.0.0.1:8080/v1}"
 EVAL_MODEL="${EVAL_MODEL:-}"
 EVAL_LABEL="${EVAL_LABEL:-}"
@@ -53,13 +56,15 @@ fi
 BASE_TRIMMED="${EVAL_BASE_URL%/}"
 ROOT_URL="${BASE_TRIMMED%/v1}"
 
-# Probe /health first, then fall back to /v1/models (llama-server returns
-# {"status":"ok"} on /health and lists the active model on /v1/models).
-HEALTH_JSON=$(curl -sf -m 5 "${ROOT_URL}/health" 2>/dev/null) || {
-  echo "FAIL: server not answering on ${ROOT_URL}/health" >&2
+# Probe /health when the server has one, then fall back to /v1/models (a
+# llama-server returns {"status":"ok"} on /health and lists the active model
+# on /v1/models; cloud endpoints usually have no /health at all).
+HEALTH_JSON=$(curl -sf -m 5 "${ROOT_URL}/health" 2>/dev/null || true)
+MODELS_JSON=$(curl -sf -m 5 "${BASE_TRIMMED}/models" 2>/dev/null || true)
+if [[ -z "$HEALTH_JSON" && -z "$MODELS_JSON" ]]; then
+  echo "FAIL: server not answering on ${ROOT_URL} (tried /health and /v1/models)" >&2
   exit 1
-}
-MODELS_JSON=$(curl -sf -m 5 "${BASE_TRIMMED}/models" 2>/dev/null || echo "")
+fi
 
 HEALTH_PARSED=$(python3 - "$HEALTH_JSON" "$MODELS_JSON" "$EVAL_MODEL" <<'PY'
 import json, sys
@@ -126,7 +131,7 @@ PY
   echo "FAIL: neither ${ROOT_URL}/health nor ${BASE_TRIMMED}/models reported a loaded model" >&2
   exit 1
 }
-IFS=$'\t' read -r STRATA_MODEL STRATA_MAX_CONTEXT <<< "$HEALTH_PARSED"
+IFS=$'\t' read -r EVAL_MODEL_ID EVAL_MAX_CONTEXT <<< "$HEALTH_PARSED"
 
 SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/gg-eval.XXXXXX")
 trap 'rm -rf "$SCRATCH"' EXIT
@@ -134,12 +139,12 @@ trap 'rm -rf "$SCRATCH"' EXIT
 HOME_DIR="$SCRATCH/home"
 mkdir -p "$HOME_DIR/.gg"
 {
-  echo 'provider = "strata"'
+  echo "provider = \"$EVAL_PROVIDER\""
   echo ''
-  echo '[providers.strata]'
+  echo "[providers.$EVAL_PROVIDER]"
   echo "base_url = \"$BASE_TRIMMED\""
-  if [[ -n "$EVAL_MODEL" ]]; then
-    echo "model = \"$EVAL_MODEL\""
+  if [[ -n "$EVAL_MODEL_ID" ]]; then
+    echo "model = \"$EVAL_MODEL_ID\""
   fi
 } > "$HOME_DIR/.gg/config.toml"
 
@@ -566,7 +571,7 @@ EOF
 python3 - "$ROOT" "$GG_BIN" "$HOME_DIR" "$EVAL_TIMEOUT" "$GG_ARGS" "$EVAL_OUT" "$SCRATCH" \
     "$T1" "$T2" "$T3" "$T4" "$T5" "$T6" "$T7" "$T8" "$T9" \
     "$H1" "$H2" "$H3" \
-    "$STRATA_MODEL" "$STRATA_MAX_CONTEXT" "$EVAL_MAX_TURNS" "$BASE_TRIMMED" "$EVAL_LABEL" \
+    "$EVAL_MODEL_ID" "$EVAL_MAX_CONTEXT" "$EVAL_MAX_TURNS" "$BASE_TRIMMED" "$EVAL_LABEL" \
     "$EVAL_SESSIONS_DIR" "$EVAL_SUITE" <<'PY'
 import json, os, re, shlex, subprocess, sys, time
 

@@ -5,8 +5,8 @@
 # has no unit test — it needs a real tty.
 #
 # Usage: scripts/tui-live.sh    (from the repo root; cargo build --release first)
-# Needs: tmux, bash, stty, a running Strata (as smoke.sh does); nvim for
-# four cases, run without its config.
+# Needs: tmux, bash, stty, a configured provider (set GG_LIVE_PROVIDER to
+# name one explicitly); nvim for four cases, run without its config.
 #
 # Every case gets a tmux server of its own, on a socket under this script's
 # temp directory — never the user's server. tmux options are server-wide
@@ -17,6 +17,11 @@
 set -u
 
 GG=$(readlink -f "${GG:-$PWD/target/release/gg}")   # like smoke.sh: run from the repo root. Canonical: gg_pid() compares /proc/<pid>/exe with it as a string, and a `..` in the path matches nothing.
+# Provider flags for every gg this test starts. Its temp HOME carries no
+# config, so only environment variables and these flags reach gg.
+LIVE_ARGS=""
+[[ -n "${GG_LIVE_PROVIDER:-}" ]] && LIVE_ARGS+=" -P $GG_LIVE_PROVIDER"
+[[ -n "${GG_LIVE_MODEL:-}" ]] && LIVE_ARGS+=" -m $GG_LIVE_MODEL"
 WORK=$(mktemp -d)
 TAG="ggx-live-$RANDOM$RANDOM"
 S="$TAG"
@@ -169,7 +174,7 @@ quit_and_check() { # quit_and_check <label>
   [[ -n "$CASE_GGPID" ]] && rmdir "${TMPDIR:-/tmp}/gg-draft-$CASE_GGPID" 2>/dev/null
 }
 
-start() { # start <EDITOR value> <FAKE_MODE> [FAKE_SLEEP]
+start() { # start <EDITOR value> <FAKE_MODE> [FAKE_SLEEP] [GG_ARGS]
   SOCK="$WORK/tmux-$RANDOM$RANDOM.sock"
   SERVERS="$SERVERS $SOCK"
   rm -rf "$WORK/scratch" "$WORK/fake.log" "$WORK/gg-exit.log" "$WORK/stty-after.txt"
@@ -180,7 +185,7 @@ start() { # start <EDITOR value> <FAKE_MODE> [FAKE_SLEEP]
   # for modified keys on entering (a server with no sessions exits).
   t new-session -d -s boot "sleep 30"
   t set -g extended-keys "$EXT_KEYS"
-  t new-session -d -s "$S" -x 150 -y 40 "bash -c '$WORK/launch.sh $WORK $GG \"$1\" ${2:-ok} ${3:-}'"
+  t new-session -d -s "$S" -x 150 -y 40 "bash -c '$WORK/launch.sh $WORK $GG \"$1\" ${2:-ok} ${3:-} ${4:-$LIVE_ARGS}'"
   t set-window-option -t "$S" extended-keys "$EXT_KEYS"
   t kill-session -t boot
   wait_footer "gg │" 15 || { echo "gg did not start:"; show; exit 1; }
@@ -224,7 +229,7 @@ esac
 EDITOR
 cat > "$WORK/launch.sh" <<'LAUNCH'
 #!/usr/bin/env bash
-# launch.sh <work dir> <gg binary> <EDITOR value> <FAKE_MODE> [FAKE_SLEEP]
+# launch.sh <work dir> <gg binary> <EDITOR value> <FAKE_MODE> [FAKE_SLEEP] [GG_ARGS]
 # gg in the scratch dir, then — once it has quit — a record of what the tty
 # was left like. The marker goes last: whoever waits for it may read the
 # record at once. (tmux does not pass the client's environment into new
@@ -237,7 +242,7 @@ export EDITOR="$3" FAKE_MODE="$4" FAKE_SLEEP="${5:-}" FAKE_LOG="$base/fake.log"
 # hooks or skills changes what the test sees.
 export HOME="$base/home"; mkdir -p "$HOME"
 cd "$base/scratch" || exit 1
-"$2" --no-session 2> "$base/gg-err.log"
+"$2" ${6:-} --no-session 2> "$base/gg-err.log"
 status=$?
 stty -a < /dev/tty > "$base/stty-after.txt" 2>&1
 echo "gg-exit=$status" > "$base/gg-exit.log"
@@ -248,7 +253,7 @@ chmod +x "$FAKE" "$WORK/launch.sh"
 echo "== 0. What the test needs =="
 if [[ ! -x "$GG" ]]; then echo "FAIL: $GG not built (cargo build --release)" >&2; exit 1; fi
 for tool in tmux stty pgrep readlink; do command -v "$tool" >/dev/null || { echo "FAIL: $tool is needed" >&2; exit 1; }; done
-if ! curl -sf -m 5 127.0.0.1:8080/health >/dev/null; then echo "FAIL: Strata not answering on 127.0.0.1:8080 (strata launch)" >&2; exit 1; fi
+if ! "$GG" $LIVE_ARGS --list-models >/dev/null; then echo "FAIL: gg cannot list its providers (check ~/.gg/config.toml)" >&2; exit 1; fi
 command -v nvim >/dev/null || echo "note: no nvim — cases B, C, L and M are skipped"
 first_drafts=$(draft_dirs)
 echo "ok"

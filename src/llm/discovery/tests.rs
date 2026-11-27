@@ -4,8 +4,33 @@ use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::sync::{Arc, Mutex};
 
+/// A provider of this test's own, so discovery is exercised without a shipped
+/// local preset.
+fn provider(name: &str, base_url: &str) -> crate::config::ProviderConfig {
+    crate::config::ProviderConfig {
+        name: name.into(),
+        base_url: base_url.into(),
+        api: crate::llm::ApiKind::OpenAiCompletions,
+        auth: crate::llm::AuthStyle::Auto,
+        api_key: None,
+        api_key_env: None,
+        default_model: "local-m".into(),
+        max_tokens: 4096,
+        context_window: 131_072,
+        context_window_explicit: false,
+        replay_reasoning: crate::agent::session::ReplayReasoning::Never,
+        reasoning_effort: None,
+        reasoning_budget_tokens: None,
+        thinking_off: None,
+        forced_thinking: false,
+        compact_threshold_tokens: None,
+        compact_threshold_explicit: false,
+        models: Vec::new(),
+    }
+}
+
 #[test]
-fn parses_strata_llama_router_and_plain_models() {
+fn parses_llama_router_and_plain_models() {
     let body = json!({
         "object": "list",
         "data": [
@@ -155,29 +180,15 @@ async fn discover_local_providers_probes_only_local_openai() {
     });
 
     let mut providers = BTreeMap::new();
-    let mut local = crate::config::providers::builtin_providers()
-        .get("strata")
-        .unwrap()
-        .clone();
-    local.name = "llama-cpp".into();
-    local.base_url = format!("http://{addr}/v1");
-    providers.insert("llama-cpp".into(), local);
+    let local = provider("llama-cpp", &format!("http://{addr}/v1"));
+    providers.insert(local.name.clone(), local);
 
-    let mut cloud = crate::config::providers::builtin_providers()
-        .get("deepseek")
-        .unwrap()
-        .clone();
-    cloud.base_url = "https://127.0.0.1:1/v1".into(); // non-local? no, it's local URL, so use example.com
-    cloud.base_url = "https://api.deepseek.com".into();
-    providers.insert("deepseek".into(), cloud);
+    let cloud = provider("deepseek", "https://api.deepseek.com");
+    providers.insert(cloud.name.clone(), cloud);
 
-    let mut anthropic_local = crate::config::providers::builtin_providers()
-        .get("strata")
-        .unwrap()
-        .clone();
-    anthropic_local.name = "local-anth".into();
+    let mut anthropic_local = provider("local-anth", &format!("http://{addr}/v1"));
     anthropic_local.api = crate::llm::ApiKind::AnthropicMessages;
-    providers.insert("local-anth".into(), anthropic_local);
+    providers.insert(anthropic_local.name.clone(), anthropic_local);
 
     let found = discover_local_providers(&providers).await;
     assert_eq!(found.len(), 1);

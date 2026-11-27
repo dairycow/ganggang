@@ -1,5 +1,6 @@
 //! Best-effort live model discovery via `GET /v1/models` on local
-//! OpenAI-compatible servers (Strata, `llama-server`, Ollama, vLLM).
+//! OpenAI-compatible servers (`llama-server`, Ollama, vLLM, Strata, and any
+//! other loopback endpoint).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
@@ -21,10 +22,11 @@ pub(crate) fn models_url(base_url: &str) -> String {
     format!("{}/models", base_url.trim_end_matches('/'))
 }
 
-/// True when `provider` speaks OpenAI Completions on `strata` or a loopback URL.
+/// True when `provider` speaks OpenAI Completions on a loopback URL. No
+/// provider name is special-cased, so any local server is discovered.
 pub fn is_local_discoverable(provider: &ProviderConfig) -> bool {
     provider.api == super::ApiKind::OpenAiCompletions
-        && (provider.name == "strata" || super::health::is_local_url(&provider.base_url))
+        && super::health::is_local_url(&provider.base_url)
 }
 
 /// Parse an OpenAI-compatible `/v1/models` JSON payload.

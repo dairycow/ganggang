@@ -48,6 +48,21 @@ fn other_provider() -> String {
         .clone()
 }
 
+/// A defaults table with a keyless local provider of the test's own. The
+/// shipped defaults no longer guarantee a keyless second choice, since local
+/// presets are opt-in, so ranking tests inject one and pass their own order.
+fn with_test_local(mut defaults: Config) -> Config {
+    let mut local = defaults.providers[&providers::default_provider()].clone();
+    local.name = "local-test".into();
+    local.base_url = "http://127.0.0.1:9/v1".into();
+    local.api_key = None;
+    local.api_key_env = None;
+    local.default_model = "local-model".into();
+    local.models.clear();
+    defaults.providers.insert(local.name.clone(), local);
+    defaults
+}
+
 #[test]
 fn nothing_set_leaves_defaults() {
     // Keys alone name no provider: holding every one keeps the first choice,
@@ -251,17 +266,20 @@ fn naming_a_provider_outranks_the_ranked_default() {
 
 #[test]
 fn ranking_passes_over_a_first_choice_without_a_key() {
-    let ranked = providers::default_provider_order();
-    assert!(
-        ranked.len() >= 2,
-        "these presets rank at least two providers"
-    );
-    let (head, next) = (ranked[0].clone(), ranked[1].clone());
-    // The first choice needs a key nobody holds and every other key is
-    // held, so the ranking must pass over it whatever the presets say.
+    // The ranked order is injected, with a keyless provider of this test's
+    // own: ranking must not depend on a local preset shipping as a default.
+    let defaults = with_test_local(Config::default());
+    let head = providers::default_provider();
+    let next = "local-test".to_string();
+    let order = vec![head.clone(), next.clone()];
+    let merge_here = |toml: &str, env: &[(String, String)]| {
+        merge_ranked(defaults.clone(), Some(toml), None, env, &order).unwrap()
+    };
+    // The first choice needs a key nobody holds and the second needs no key,
+    // so the ranking must pass over it whatever the presets say.
     let patch = format!("[providers.{head}]\napi_key_env = \"RANK_TEST_KEY\"\n");
-    let picked = providers::builtin_providers()[&next].default_model.clone();
-    let cfg = merge(Config::default(), Some(&patch), None, &all_keys()).unwrap();
+    let picked = defaults.providers[&next].default_model.clone();
+    let cfg = merge_here(&patch, &all_keys());
     assert_eq!(cfg.provider, next);
     let passed_over = format!("{head} (no RANK_TEST_KEY)");
     let expected = format!("passed over {passed_over}: using {next}/{picked}");
@@ -272,14 +290,14 @@ fn ranking_passes_over_a_first_choice_without_a_key() {
 
     // The file's flat keys follow the pick. The value is one no preset ships.
     let with_flat = format!("max_tokens = 4321\n{patch}");
-    let cfg = merge(Config::default(), Some(&with_flat), None, &all_keys()).unwrap();
+    let cfg = merge_here(&with_flat, &all_keys());
     assert_eq!(cfg.provider, next);
     assert_eq!(cfg.max_tokens, 4321);
 
     // A bare `model` lands on the pick, and the notice names the model now
     // in use rather than the provider's own default.
     let with_model = format!("model = \"mine\"\n{patch}");
-    let cfg = merge(Config::default(), Some(&with_model), None, &all_keys()).unwrap();
+    let cfg = merge_here(&with_model, &all_keys());
     assert_eq!(cfg.model, "mine");
     let expected_mine = format!("passed over {passed_over}: using {next}/mine");
     assert_eq!(
@@ -299,7 +317,7 @@ fn ranking_passes_over_a_first_choice_without_a_key() {
 
     // A flag that names the provider ends the notice: `-P`, or a model
     // carrying its provider.
-    let mut flagged = merge(Config::default(), Some(&patch), None, &all_keys()).unwrap();
+    let mut flagged = merge_here(&patch, &all_keys());
     assert_eq!(
         flagged.fallback_note(&flagged.active_endpoint()).as_deref(),
         Some(expected.as_str())
@@ -307,7 +325,7 @@ fn ranking_passes_over_a_first_choice_without_a_key() {
     flagged.apply_cli(Some(&head), None).unwrap();
     assert_eq!(flagged.provider, head);
     assert_eq!(flagged.fallback_note(&flagged.active_endpoint()), None);
-    let mut prefixed = merge(Config::default(), Some(&patch), None, &all_keys()).unwrap();
+    let mut prefixed = merge_here(&patch, &all_keys());
     prefixed
         .apply_cli(None, Some(&format!("{next}/other-model")))
         .unwrap();
@@ -316,7 +334,7 @@ fn ranking_passes_over_a_first_choice_without_a_key() {
 
     // A bare model from a flag lands on the pick too, and the notice stays
     // to say so.
-    let mut bare = merge(Config::default(), Some(&patch), None, &all_keys()).unwrap();
+    let mut bare = merge_here(&patch, &all_keys());
     bare.apply_cli(None, Some("mine")).unwrap();
     assert_eq!(bare.provider, next);
     assert_eq!(bare.model, "mine");
@@ -334,13 +352,13 @@ fn ranking_passes_over_a_first_choice_without_a_key() {
     ] {
         let mut vars = all_keys();
         vars.push((var.to_string(), value));
-        let cfg = merge(Config::default(), Some(&patch), None, &vars).unwrap();
+        let cfg = merge_here(&patch, &vars);
         assert_eq!(cfg.provider, next, "{var}");
         assert_eq!(cfg.fallback_note(&cfg.active_endpoint()), None, "{var}");
     }
     let mut vars = all_keys();
     vars.push(("GG_MODEL".to_string(), "mine".to_string()));
-    let cfg = merge(Config::default(), Some(&patch), None, &vars).unwrap();
+    let cfg = merge_here(&patch, &vars);
     assert_eq!(cfg.model, "mine");
     assert_eq!(
         cfg.fallback_note(&cfg.active_endpoint()).as_deref(),
@@ -350,49 +368,47 @@ fn ranking_passes_over_a_first_choice_without_a_key() {
     // A provider config removed was not passed over for want of a key: it
     // goes without a notice.
     let removed = format!("[providers.{head}]\ndisabled = true\n");
-    let cfg = merge(Config::default(), Some(&removed), None, &all_keys()).unwrap();
+    let cfg = merge_here(&removed, &all_keys());
     assert_eq!(cfg.provider, next);
     assert_eq!(cfg.fallback_note(&cfg.active_endpoint()), None);
 }
 
 #[test]
 fn a_base_url_override_never_carries_a_stored_key() {
-    let ranked = providers::default_provider_order();
-    assert!(
-        ranked.len() >= 2,
-        "these presets rank at least two providers"
-    );
-    let (head, next) = (ranked[0].clone(), ranked[1].clone());
+    // The ranked order is injected, with a keyless provider of this test's
+    // own: ranking must not depend on a local preset shipping as a default.
+    let defaults = with_test_local(Config::default());
+    let head = providers::default_provider();
+    let next = "local-test".to_string();
+    let order = vec![head.clone(), next.clone()];
+    let merge_here = |toml: &str, env: &[(String, String)]| {
+        merge_ranked(defaults.clone(), Some(toml), None, env, &order).unwrap()
+    };
     // The first choice needs a key that is held, so without an override it
-    // wins. The second is made to need no key, whatever the presets say.
+    // wins. The second needs no key.
     let patch = format!("[providers.{head}]\napi_key_env = \"RANK_TEST_KEY\"\n");
-    let keyless = format!("[providers.{next}]\napi_key_env = \"\"\n");
     let held = env(&[("RANK_TEST_KEY", "held")]);
-    let cfg = merge(Config::default(), Some(&patch), None, &held).unwrap();
+    let cfg = merge_here(&patch, &held);
     assert_eq!(cfg.provider, head, "without an override the held key wins");
 
     // A `base_url` override, from a file or from `GG_BASE_URL`, never
     // carries a key of a provider's own: the first default that holds none
     // is taken instead, and the notice says why.
     let url = "http://127.0.0.1:9/v1";
-    let sculpted = format!("{patch}{keyless}");
-    let mut disable_rest = String::new();
-    for name in &ranked[2..] {
-        disable_rest.push_str(&format!("[providers.{name}]\ndisabled = true\n"));
-    }
-    let model = providers::builtin_providers()[&next].default_model.clone();
+    let sculpted = patch.clone();
+    let model = defaults.providers[&next].default_model.clone();
     let reason = "base_url is set and no provider is named";
     let expected = format!("passed over {head} ({reason}): using {next}/{model}");
     let note = |cfg: &Config| cfg.fallback_note(&cfg.active_endpoint());
     let file = format!("base_url = \"{url}\"\n{sculpted}");
-    let cfg = merge(Config::default(), Some(&file), None, &held).unwrap();
+    let cfg = merge_here(&file, &held);
     assert_eq!(cfg.provider, next);
     assert_eq!(cfg.base_url, url);
     assert_eq!(cfg.api_key, None, "no key of a provider's own follows");
     assert_eq!(note(&cfg).as_deref(), Some(expected.as_str()));
     let mut vars = held.clone();
     vars.push(("GG_BASE_URL".to_string(), url.to_string()));
-    let cfg = merge(Config::default(), Some(&sculpted), None, &vars).unwrap();
+    let cfg = merge_here(&sculpted, &vars);
     assert_eq!(cfg.provider, next);
     assert_eq!(cfg.base_url, url);
     assert_eq!(cfg.api_key, None);
@@ -401,7 +417,7 @@ fn a_base_url_override_never_carries_a_stored_key() {
     // Naming the provider in the file, beside the file's `base_url`, is how
     // its own key is sent to that address.
     let named = format!("provider = \"{head}\"\nbase_url = \"{url}\"\n{patch}");
-    let cfg = merge(Config::default(), Some(&named), None, &held).unwrap();
+    let cfg = merge_here(&named, &held);
     assert_eq!(cfg.provider, head);
     assert_eq!(cfg.base_url, url);
     assert_eq!(cfg.api_key.as_deref(), Some("held"));
@@ -413,13 +429,13 @@ fn a_base_url_override_never_carries_a_stored_key() {
     let mut vars = held.clone();
     vars.push(("GG_BASE_URL".to_string(), url.to_string()));
     vars.push(("GG_API_KEY".to_string(), "user-key".to_string()));
-    let cfg = merge(Config::default(), Some(&sculpted), None, &vars).unwrap();
+    let cfg = merge_here(&sculpted, &vars);
     assert_eq!(cfg.provider, next);
     assert_eq!(cfg.base_url, url);
     assert_eq!(cfg.api_key.as_deref(), Some("user-key"));
     assert_eq!(note(&cfg).as_deref(), Some(expected.as_str()));
     let flat = format!("base_url = \"{url}\"\napi_key = \"user-key\"\n{sculpted}");
-    let cfg = merge(Config::default(), Some(&flat), None, &held).unwrap();
+    let cfg = merge_here(&flat, &held);
     assert_eq!(cfg.provider, next);
     assert_eq!(cfg.api_key.as_deref(), Some("user-key"));
     assert_eq!(note(&cfg).as_deref(), Some(expected.as_str()));
@@ -430,7 +446,7 @@ fn a_base_url_override_never_carries_a_stored_key() {
     // address, or pair the user's address with the preset's limits.
     let flat_all =
         format!("base_url = \"{url}\"\napi_key = \"user-key\"\nmax_tokens = 4321\n{sculpted}");
-    let mut cfg = merge(Config::default(), Some(&flat_all), None, &held).unwrap();
+    let mut cfg = merge_here(&flat_all, &held);
     assert_eq!(cfg.provider, next);
     cfg.apply_cli(None, Some("mine")).unwrap();
     assert_eq!(cfg.provider, next);
@@ -445,7 +461,7 @@ fn a_base_url_override_never_carries_a_stored_key() {
     // A provider named by a flag keeps its own address and key. The file's
     // keys belong to the provider the file made active, whoever is active
     // later, so a bare `/model` never carries them to another provider.
-    let mut named = merge(Config::default(), Some(&flat_all), None, &held).unwrap();
+    let mut named = merge_here(&flat_all, &held);
     named.apply_cli(Some(&head), None).unwrap();
     assert_eq!(named.provider, head);
     let own = providers::builtin_providers()[&head].base_url.clone();
@@ -464,7 +480,7 @@ fn a_base_url_override_never_carries_a_stored_key() {
     let flat_key = format!("api_key = \"user-key\"\n{sculpted}");
     let mut vars = held.clone();
     vars.push(("GG_BASE_URL".to_string(), url.to_string()));
-    let mut cfg = merge(Config::default(), Some(&flat_key), None, &vars).unwrap();
+    let mut cfg = merge_here(&flat_key, &vars);
     assert_eq!(cfg.provider, next);
     cfg.apply_cli(None, Some("mine")).unwrap();
     assert_eq!(cfg.model, "mine");
@@ -472,7 +488,7 @@ fn a_base_url_override_never_carries_a_stored_key() {
     assert_eq!(cfg.api_key.as_deref(), Some("user-key"));
     // Without an override the key the file gave wins the first choice, and
     // a bare model still keeps it.
-    let mut cfg = merge(Config::default(), Some(&flat_key), None, &held).unwrap();
+    let mut cfg = merge_here(&flat_key, &held);
     assert_eq!(cfg.provider, head);
     cfg.apply_cli(None, Some("mine")).unwrap();
     assert_eq!(cfg.provider, head);
@@ -480,7 +496,7 @@ fn a_base_url_override_never_carries_a_stored_key() {
 
     // A first choice that needs no key stands under an override, silently.
     let plain = format!("base_url = \"{url}\"\n[providers.{head}]\napi_key_env = \"\"\n");
-    let cfg = merge(Config::default(), Some(&plain), None, &held).unwrap();
+    let cfg = merge_here(&plain, &held);
     assert_eq!(cfg.provider, head);
     assert_eq!(note(&cfg), None);
 
@@ -488,9 +504,9 @@ fn a_base_url_override_never_carries_a_stored_key() {
     // holds the error back until the flags have named a provider, or not.
     // Every other choice is made to need a key, and the rest removed.
     let refusing = format!(
-        "base_url = \"{url}\"\n{patch}[providers.{next}]\napi_key_env = \"RANK_REST_KEY\"\n{disable_rest}"
+        "base_url = \"{url}\"\n{patch}[providers.{next}]\napi_key_env = \"RANK_REST_KEY\"\n"
     );
-    let mut cfg = merge(Config::default(), Some(&refusing), None, &held).unwrap();
+    let mut cfg = merge_here(&refusing, &held);
     assert!(cfg.base_url_without_provider);
     let err = cfg.require_provider_for_base_url().unwrap_err();
     let msg = format!("{err:#}");
@@ -502,14 +518,13 @@ fn a_base_url_override_never_carries_a_stored_key() {
     assert_eq!(cfg.provider, head);
     cfg.require_provider_for_base_url().unwrap();
     // A key the config attached to a provider that needs none counts too.
-    let attached = format!(
-        "base_url = \"{url}\"\n{patch}[providers.{next}]\napi_key = \"attached\"\n{disable_rest}"
-    );
-    let cfg = merge(Config::default(), Some(&attached), None, &[]).unwrap();
+    let attached =
+        format!("base_url = \"{url}\"\n{patch}[providers.{next}]\napi_key = \"attached\"\n");
+    let cfg = merge_here(&attached, &[]);
     assert!(cfg.base_url_without_provider);
     // With no key held at all nothing would be sent: the first choice
     // stands, and the auth check reports the missing key.
-    let cfg = merge(Config::default(), Some(&refusing), None, &[]).unwrap();
+    let cfg = merge_here(&refusing, &[]);
     assert_eq!(cfg.provider, head);
     assert!(!cfg.base_url_without_provider);
     cfg.require_provider_for_base_url().unwrap();
@@ -805,7 +820,7 @@ fn builtin_presets_and_alias_resolve() {
 /// The presets are data (`presets.toml`), so nothing else pins their
 /// contents: this test does, including the fields the generated reference
 /// page cannot show. A preset's limits are defaults, never explicit (that
-/// is what keeps `strata` probing `/health`).
+/// is what keeps a loopback endpoint probing `/health`).
 #[test]
 fn presets_keep_their_shipped_values() {
     let providers = providers::builtin_providers();

@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
-# Milestone smoke test: runs the built gg binary against a live Strata server.
+# Milestone smoke test: runs the built gg binary against the provider you
+# configured, in print mode. No provider or local server is assumed; set
+# GG_LIVE_PROVIDER (and optionally GG_LIVE_MODEL) to name one explicitly.
 # Usage: scripts/smoke.sh  (from the repo root; cargo build first)
 #
 # Checks:
-#   1. Strata is up and answering /health
+#   1. gg lists its providers and models
 #   2. print mode answers a question that REQUIRES the read tool
 #   3. print mode completes a bash-tool edit round-trip (write → verify → restore)
 set -euo pipefail
@@ -29,17 +31,19 @@ if [[ ! -x "$GG" ]]; then
   exit 1
 fi
 
-echo "== 1. Strata health =="
-if ! curl -sf -m 5 127.0.0.1:8080/health >/dev/null; then
-  echo "FAIL: Strata not answering on 127.0.0.1:8080 (strata launch)" >&2
+provider_args=""
+[[ -n "${GG_LIVE_PROVIDER:-}" ]] && provider_args+=" -P $GG_LIVE_PROVIDER"
+[[ -n "${GG_LIVE_MODEL:-}" ]] && provider_args+=" -m $GG_LIVE_MODEL"
+
+echo "== 1. Provider =="
+if ! "$GG" $provider_args --list-models >/dev/null; then
+  echo "FAIL: gg cannot list its providers (check ~/.gg/config.toml)" >&2
   exit 1
 fi
-echo "ok"
+echo "ok (${GG_LIVE_PROVIDER:-configured default})"
 
 echo "== 2. read-tool question =="
-# The script is about Strata: name it, or a held provider key would send
-# these prompts to the first ranked default instead.
-answer=$(echo 'what version is in Cargo.toml? reply with just the version number' | "$GG" -P strata -p - 2>/tmp/gg-smoke.err)
+answer=$(echo 'what version is in Cargo.toml? reply with just the version number' | "$GG" $provider_args -p - 2>/tmp/gg-smoke.err)
 echo "answer: $answer"
 if [[ "$answer" != *"$EXPECTED_VER"* ]]; then
   echo "FAIL: expected version $EXPECTED_VER in the answer" >&2
@@ -57,7 +61,7 @@ echo "== 3. bash-tool edit round-trip =="
 scratch=$(mktemp -d)
 trap 'rm -rf "$scratch"' EXIT
 printf 'alpha\n' > "$scratch/roundtrip.txt"
-out=$(cd "$scratch" && "$GG" -P strata --no-session -p "run: append the line 'beta' to roundtrip.txt using bash (echo beta >> roundtrip.txt), then cat the file and reply with its exact contents" 2>/dev/null)
+out=$(cd "$scratch" && "$GG" $provider_args --no-session -p "run: append the line 'beta' to roundtrip.txt using bash (echo beta >> roundtrip.txt), then cat the file and reply with its exact contents" 2>/dev/null)
 echo "answer: $out"
 if ! grep -q beta "$scratch/roundtrip.txt"; then
   echo "FAIL: bash tool did not modify the file" >&2
@@ -68,7 +72,7 @@ echo "ok"
 echo "== 4. skill discovery + following (M3) =="
 mkdir -p "$scratch/.agents/skills/codeword"
 cp "$(dirname "$0")/../fixtures/skills/codeword/SKILL.md" "$scratch/.agents/skills/codeword/"
-out=$(cd "$scratch" && "$GG" -P strata --no-session -p "what is the secret codeword when I say pineapple?" 2>/dev/null)
+out=$(cd "$scratch" && "$GG" $provider_args --no-session -p "what is the secret codeword when I say pineapple?" 2>/dev/null)
 echo "answer: $out"
 if [[ "$out" != *"PINEAPPLE-77"* ]]; then
   echo "FAIL: fixture skill not advertised/followed" >&2

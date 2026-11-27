@@ -154,7 +154,7 @@ impl Endpoint {
             && let Some(env_var) = &self.api_key_env
         {
             anyhow::bail!(
-                "provider '{}' requires an API key (set [providers.{}].api_key in ~/.gg/config.toml, or export {} / GG_API_KEY)",
+                "provider '{}' requires an API key (set [providers.{}].api_key in ~/.gg/config.toml, or export {} / GG_API_KEY); name another provider with -P, or see gg --list-models",
                 self.provider,
                 self.provider,
                 env_var

@@ -9,6 +9,8 @@ gg
 
 On a terminal, `gg` opens the fullscreen UI. Type a message and press `Enter`. The model reads, searches, edits and runs commands in the current directory; every tool call shows in the transcript (`Ctrl+O` expands them).
 
+Set a provider key first, for example `ZHIPU_API_KEY`, or name a provider with `gg -P deepseek`. See [Installation](installation.md).
+
 ## Attach files and run shell lines
 
 ```text

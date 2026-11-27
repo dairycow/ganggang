@@ -111,12 +111,14 @@ mod tests {
         });
 
         let mut providers = BTreeMap::new();
-        let mut local = crate::config::providers::builtin_providers()
-            .get("strata")
-            .unwrap()
+        let mut local = crate::config::Config::default()
+            .providers
+            .get(&crate::config::providers::default_provider())
+            .expect("a shipped provider")
             .clone();
         local.name = "llama-cpp".into();
         local.base_url = format!("http://{addr}/v1");
+        local.api_key_env = None;
         providers.insert("llama-cpp".into(), local);
 
         let (ui_tx, mut ui_rx) = mpsc::channel::<UiEvent>(1);
