@@ -425,7 +425,20 @@ else
     [[ ( "$BRANCH" != main && "$BRANCH" != master ) || "$ALLOW_MAIN" -eq 1 ]] || die "refusing to run on '$BRANCH'; use --allow-main"
     if [[ -f "$SESSION_DIR/session.json" ]]; then
       mv "$SESSION_DIR/session.json" "$SESSION_DIR/session.previous.json"
-      log "moved the old session.json aside"
+      # The previous session's eval records go with it: run_pass appends, so
+      # records left behind would blend two code states into one noise band.
+      moved_records=""
+      mkdir -p "$SESSION_DIR/eval/previous"
+      for old in "$SESSION_DIR"/eval/*.jsonl; do
+        [[ -e "$old" ]] || continue
+        mv -f "$old" "$SESSION_DIR/eval/previous/"
+        moved_records=1
+      done
+      if [[ -n "$moved_records" ]]; then
+        log "moved the old session.json and its eval records aside"
+      else
+        log "moved the old session.json aside"
+      fi
     fi
   fi
   BEST_COMMIT=$(git -C "$ROOT" rev-parse HEAD); BASELINE_COMMIT=$BEST_COMMIT
@@ -485,8 +498,13 @@ setup() {
     run_pass baseline core "$SESSION_DIR/eval/baseline-core.jsonl" || die "baseline pass $i crashed"
     if [[ $i -eq 1 ]]; then refuse_dead_benchmark "$SESSION_DIR/eval/baseline-core.jsonl"; fi
   done
-  run_pass baseline heldout "$SESSION_DIR/eval/baseline-heldout.jsonl" || log "WARN: the baseline heldout pass crashed"
-  run_pass baseline private "$SESSION_DIR/eval/baseline-private.jsonl" || log "WARN: the baseline private pass crashed"
+  for suite in heldout private; do
+    out="$SESSION_DIR/eval/baseline-$suite.jsonl"
+    run_pass baseline "$suite" "$out" \
+      || die "the baseline $suite pass crashed; see $SESSION_DIR/logs/eval-baseline-$suite-*.log"
+    [[ -s "$out" ]] \
+      || die "the baseline $suite pass produced no record; see $SESSION_DIR/logs/eval-baseline-$suite-*.log"
+  done
   local suite spec
   for suite in core heldout private; do
     if [[ -f "$SESSION_DIR/eval/baseline-$suite.jsonl" ]]; then
@@ -534,15 +552,27 @@ decide_core() {  # cand-core-file extra thresholds ("" for the keep rule)
   PY decide decide --latency "$LATENCY" --base "$SESSION_DIR/eval/best-core.jsonl" --cand "$1" $RULE ${2:-} > "$DEC"
 }
 recapture_baseline() {
-  local i suite
-  : > "$SESSION_DIR/eval/best-core.jsonl"
-  for ((i = 1; i <= REPS + 1; i++)); do
-    over_budget && break
-    run_pass best core "$SESSION_DIR/eval/best-core.jsonl" || return 0
-  done
-  for suite in heldout private; do
-    : > "$SESSION_DIR/eval/best-$suite.jsonl"
-    run_pass best "$suite" "$SESSION_DIR/eval/best-$suite.jsonl" || true
+  # The passes append, so each suite goes to a fresh file that replaces its
+  # baseline only once the recapture produced something: a crashed or
+  # over-budget pass must leave the old baseline standing.
+  local i suite tmp
+  for suite in core heldout private; do
+    tmp="$SESSION_DIR/eval/.recapture-$suite.jsonl"
+    rm -f "$tmp"
+    if [[ "$suite" == core ]]; then
+      for ((i = 1; i <= REPS + 1; i++)); do
+        over_budget && break
+        run_pass best core "$tmp" || break
+      done
+    else
+      run_pass best "$suite" "$tmp" || true
+    fi
+    if [[ -s "$tmp" ]]; then
+      mv "$tmp" "$SESSION_DIR/eval/best-$suite.jsonl"
+    else
+      rm -f "$tmp"
+      log "WARN: the $suite recapture produced no pass; the old best-$suite.jsonl stays"
+    fi
   done
 }
 side_holds() {  # suite: 0 when the pass rate holds, 1 when it dropped, 2 when the eval crashed
@@ -661,6 +691,10 @@ run_experiment() {
     fi
     git -C "$ROOT" update-ref -d CHERRY_PICK_HEAD >/dev/null 2>&1 || true
     cp "$SESSION_DIR/report/experiments/$(printf '%03d' "$((10#${again#*:}))")/hypothesis.md" "$hyp"
+    # No editor ran, so no closing lines were extracted: reuse the original
+    # experiment's closing when it survives, else an empty one.
+    orig="$SESSION_DIR/report/experiments/$(printf '%03d' "$((10#${again#*:}))")/closing.json"
+    if [[ -f "$orig" ]]; then cp "$orig" "$expdir/closing.json"; else echo '{"summary": "", "reflection": ""}' > "$expdir/closing.json"; fi
   else
     if [[ "$IDLE" -ge 3 ]]; then
       assigned=$(grep -m1 '^- \[ \] ' "$SESSION_DIR/backlog.md" | sed 's/^- \[ \] //' || true)
