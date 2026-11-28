@@ -109,6 +109,61 @@ fn the_users_own_file_is_never_also_a_project_file() {
     }
 }
 
+/// The skip is compared on real paths, like trust: a home directory
+/// reached through a symlink still has the user's file recognised, so it
+/// loads once, as the user's, with no warning.
+#[cfg(unix)]
+#[test]
+fn the_users_own_file_is_skipped_through_a_symlinked_home() {
+    let above = tempfile::tempdir().unwrap();
+    let home = above.path().join("home");
+    let work = home.join("notes");
+    std::fs::create_dir_all(&work).unwrap();
+    let user = project_file(&home, ONE_HOOK);
+    let link = above.path().join("link");
+    std::os::unix::fs::symlink(&home, &link).unwrap();
+
+    let (hooks, warnings) = load_from(Some(&user), &link.join("notes"), &[], false).unwrap();
+
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert_eq!(hooks.specs().len(), 1, "the user's hooks load once");
+    assert!(!hooks.is_project(0));
+}
+
+/// A repo rooted at the home directory: the walk stops at home, where the
+/// user's file is its last entry. That file loads once, as the user's, and
+/// a project file below it is still found and warned about, so the skip
+/// has not disabled the walk.
+#[test]
+fn a_home_rooted_repo_still_loads_the_users_file_once() {
+    let above = tempfile::tempdir().unwrap();
+    let home = above.path().join("home");
+    let work = home.join("sub");
+    std::fs::create_dir_all(home.join(".git")).unwrap();
+    std::fs::create_dir_all(&work).unwrap();
+    let user = project_file(&home, ONE_HOOK);
+
+    let (hooks, warnings) = load_from(Some(&user), &work, &[], false).unwrap();
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert_eq!(hooks.specs().len(), 1, "the user's hooks load once");
+    assert!(!hooks.is_project(0));
+
+    // The walk still runs below the root: a second file is found and kept
+    // unloaded, as any untrusted project file is.
+    let sub = project_file(
+        &work,
+        "[[hooks]]\nevent = \"run_end\"\ncommand = \"sub.sh\"\n",
+    );
+    let (hooks, warnings) = load_from(Some(&user), &work, &[], false).unwrap();
+    assert_eq!(hooks.specs().len(), 1, "the untrusted file stays unloaded");
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(
+        warnings[0].contains(&sub.display().to_string()),
+        "{}",
+        warnings[0]
+    );
+}
+
 #[test]
 fn no_hooks_skips_loading_and_the_project_warning() {
     let dir = tempfile::tempdir().unwrap();
