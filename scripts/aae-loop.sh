@@ -46,8 +46,6 @@ EMAIL_TO=""; ITERATIONS=0; SKIP_CLOSEOUT=0; NO_EMAIL=0
 EVAL_SCRIPT="$HERE/eval.sh"; BENCH_SCRIPT="$HERE/bench.sh"; BUILD_CMD="cargo build --release"
 BUILT_GG=""; DOCS_CMD="scripts/sync-docs.sh"; GATE_CMD=""; PRIVATE_TASKS=""
 CANARY="T1_regex_grep,T4_edit_and_test,T8_replace_all_refactor"
-# Loose rules for the pass checks: "keep" there means "did not regress".
-LOOSE="--max-ratio 1.03 --min-wins 0 --discard-ratio 1.03 --discard-wins -1 --discard-floor 1.03"
 PASS_ONLY="--max-ratio 0 --min-wins 0 --discard-ratio 99 --discard-wins -1 --discard-floor 99"
 
 usage() {
@@ -78,6 +76,8 @@ Options:
   --pairs N              Interleaved pairs in the final confirmation (default: 3)
   --max-tokens N         Stop evaluating after this many prompt+generated tokens
                          (default: 60000000)
+  --topup N              After a behavioural keep, run N extra best core passes
+                         to thicken the kept baseline (default: 0)
   --close-reserve DUR    Time held back for confirmation and the report
                          (default: 75m)
   --max-ratio R          Keep when the path score improves to xR or better and is
@@ -134,6 +134,7 @@ while [[ $# -gt 0 ]]; do
     --concurrency) require_value "$@"; CONCURRENCY="$2"; shift 2 ;;
     --pairs) require_value "$@"; PAIRS="$2"; shift 2 ;;
     --max-tokens) require_value "$@"; MAX_TOKENS="$2"; shift 2 ;;
+    --topup) require_value "$@"; TOPUP="$2"; shift 2 ;;
     --close-reserve) require_value "$@"; CLOSE_RESERVE="$2"; shift 2 ;;
     --max-ratio) require_value "$@"; MAX_RATIO="$2"; THRESHOLDS_GIVEN=1; shift 2 ;;
     --min-wins) require_value "$@"; MIN_WINS="$2"; THRESHOLDS_GIVEN=1; shift 2 ;;
@@ -185,6 +186,7 @@ CLOSE_RESERVE_S=$(to_seconds "$CLOSE_RESERVE") || die "--close-reserve must look
 for number in "$REPS" "$BASELINE_REPS" "$CONCURRENCY" "$PAIRS" "$MAX_TOKENS" "$EDITOR_TIMEOUT" "$MAX_TURNS"; do
   [[ "$number" =~ ^[1-9][0-9]*$ ]] || die "numeric options must be positive integers (got: $number)"
 done
+[[ "$TOPUP" =~ ^[0-9]+$ ]] || die "--topup must be a non-negative integer (got: $TOPUP)"
 
 ROOT=${ROOT:-$(cd -- "$HERE/.." >/dev/null 2>&1 && pwd)}
 ROOT=$(cd -- "$ROOT" >/dev/null 2>&1 && pwd)
@@ -224,7 +226,7 @@ refresh() {
 }
 checkpoint() {
   PY state save --session-dir "$SESSION_DIR" "best_commit=$BEST_COMMIT" "exp_last=$LAST_EXP" \
-    "kept=$KEPT" "max_ratio=$MAX_RATIO" "min_wins=$MIN_WINS" "discard_ratio=$DISCARD_RATIO" \
+    "kept=$KEPT" "started_at=$START" "max_ratio=$MAX_RATIO" "min_wins=$MIN_WINS" "discard_ratio=$DISCARD_RATIO" \
     "discard_wins=$DISCARD_WINS" "discard_floor=$DISCARD_FLOOR" "min_decisive=$MIN_DECISIVE" "strong_ratio=$STRONG_RATIO" \
     "thresholds={\"max_ratio\": $MAX_RATIO, \"min_wins\": $MIN_WINS, \"discard_ratio\": $DISCARD_RATIO, \"discard_wins\": $DISCARD_WINS, \"discard_floor\": $DISCARD_FLOOR}" >/dev/null
   heartbeat
@@ -232,13 +234,17 @@ checkpoint() {
 
 # --- the benchmark endpoint ---------------------------------------------------
 EP_URL=""; EP_MODEL=""; EP_CTX="0"; EP_KEY=""; EP_MAXTOK="0"; EP_LABEL=""; EP_KEYENV="-"; EP_CONCURRENCY=""
+PRESETS_TOML="$ROOT/src/config/presets.toml"
 resolve_endpoint() {
   local line
-  line=$(PY state endpoint --name "$ENDPOINT" ${ENDPOINT_MODEL:+--model "$ENDPOINT_MODEL"}) || exit 1
+  # --presets is spelled out because state.py applies its presets default to
+  # `endpoint` only: a provider that lives only in gg's shipped presets would
+  # crash the key lookup with presets unset.
+  line=$(PY state endpoint --name "$ENDPOINT" --presets "$PRESETS_TOML" ${ENDPOINT_MODEL:+--model "$ENDPOINT_MODEL"}) || exit 1
   IFS=$'\t' read -r EP_URL EP_MODEL EP_CTX EP_MAXTOK <<< "$line"
   # The key goes into the environment of the eval's gg processes only: never
   # into a file, a log or the editor's prompt.
-  EP_KEY=$(PY state endpoint-key --name "$ENDPOINT") || EP_KEY=""
+  EP_KEY=$(PY state endpoint-key --name "$ENDPOINT" --presets "$PRESETS_TOML") || EP_KEY=""
   EP_LABEL="$ENDPOINT"
   if [[ -z "$LATENCY" ]]; then
   LATENCY=$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import decide; print(",".join(map(str, decide.PRESETS[decide.preset_name(sys.argv[2])])))' "$AAE" "$ENDPOINT")
@@ -276,6 +282,7 @@ run_pass() {  # side suite out-file (reads EP_*, EVAL_ONLY, EVAL_TIMEOUT, EVAL_M
   (
     cd /
     EVAL_BASE_URL="$EP_URL" EVAL_MODEL="${EP_MODEL:-}" EVAL_MAX_CONTEXT="${EP_CTX:-0}" \
+      EVAL_MAX_TOKENS="${EP_MAXTOK:-0}" \
       EVAL_LABEL="${EP_LABEL:-}" EVAL_CONCURRENCY="${EP_CONCURRENCY:-$CONCURRENCY}" EVAL_SUITE="$suite" \
       EVAL_PRIVATE_TASKS="$PRIVATE_TASKS" EVAL_SESSIONS_DIR="$SESSION_DIR/sessions/$name-$stamp" \
       EVAL_OUT="$out" EVAL_ONLY="${EVAL_ONLY:-}" EVAL_TIMEOUT="${EVAL_TIMEOUT:-}" \
@@ -407,6 +414,9 @@ if [[ "$RESUME" -eq 1 ]]; then
     START=$(saved started_at)
   fi
   END=$((START + BUDGET_S)); BUDGET_S=$((END - START))
+  # A restarted clock persists here: a resume that runs no experiment never
+  # reaches checkpoint, and the next plain resume must not revive the old clock.
+  PY state save --session-dir "$SESSION_DIR" "started_at=$START" >/dev/null
   [[ "$(saved root)" == "$ROOT" ]] || die "the session in $SESSION_DIR belongs to $(saved root), not $ROOT"
   git -C "$ROOT" cat-file -e "$BEST_COMMIT^{commit}" || die "best commit $BEST_COMMIT is gone"
   # The start refusals apply again: a resume that finds another branch checked

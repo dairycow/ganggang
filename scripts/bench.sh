@@ -2,7 +2,7 @@
 # Model-free benches for the harness mechanics: wire building, request
 # serialisation, the compaction cut, tool dispatch and tool latency.
 #
-# Runs the `bench_*` tests (src/agent/loop_/tests/bench.rs) in the release
+# Runs the `bench_*` tests (src/agent/loop_/tests/bench/) in the release
 # test build N times and prints one line per bench, in first-seen order:
 #
 #   name<TAB>median<TAB>min<TAB>max<TAB>unit

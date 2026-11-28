@@ -609,6 +609,11 @@ class LoopEndToEndTest(unittest.TestCase):
         shutil.copy(LOOP, repo / "scripts" / "aae-loop.sh")
         shutil.copytree(AAE, repo / "scripts" / "aae", ignore=shutil.ignore_patterns("__pycache__"))
         shutil.copytree(SCRIPTS.parent / ".agents" / "skills" / "aae", repo / ".agents" / "skills" / "aae")
+        # state.py endpoint falls back to the shipped presets two levels above
+        # its own file: give the rig repo that file so the fallback resolves
+        # without the developer's ~/.gg/config.toml.
+        (repo / "src" / "config").mkdir(parents=True)
+        shutil.copy(SCRIPTS.parent / "src" / "config" / "presets.toml", repo / "src" / "config" / "presets.toml")
         git(repo, "add", "-A")
         git(repo, "commit", "-q", "-m", "initial")
 
@@ -630,14 +635,19 @@ class LoopEndToEndTest(unittest.TestCase):
         cargo = stub_bin / "cargo"
         cargo.write_text('#!/usr/bin/env bash\nif [[ "${1:-}" == "test" ]]; then echo "test result: ok. 3 passed; 0 failed"; fi\nexit 0\n', encoding="utf-8")
         cargo.chmod(0o755)
+        home = tmp / "home"
+        home.mkdir()
         args = [
             "--session-dir", session, "--budget", "1h", "--close-reserve", "5m", "--reps", "1", "--baseline-reps", "2",
             "--max-ratio", "0.92",
-            "--endpoint", "chutes", "--latency", LATENCY, "--private-tasks", private, "--editor-gg", stub_dir / "editor",
+            "--endpoint", "deepseek", "--latency", LATENCY, "--private-tasks", private, "--editor-gg", stub_dir / "editor",
             "--eval-script", stub_dir / "eval.sh", "--bench-script", stub_dir / "bench.sh", "--build-cmd", "cargo build --release",
             "--built-gg", stub_dir / "editor", "--docs-cmd", "true", "--gate-cmd", stub_dir / "gate.sh", "--skip-closeout", "--no-email",
         ]
-        env = {"PATH": f"{stub_bin}:{os.environ.get('PATH', '')}", "STUB_DIR": str(stub_dir), "EDITOR_POLL": "0.2"}
+        env = {
+            "HOME": str(home), "PATH": f"{stub_bin}:{os.environ.get('PATH', '')}",
+            "STUB_DIR": str(stub_dir), "EDITOR_POLL": "0.2",
+        }
         return repo, session, args, env
 
     def run_phase(self, repo, args, env, *extra):
@@ -785,6 +795,25 @@ class LoopEndToEndTest(unittest.TestCase):
         self.assertEqual((session / "eval" / "previous" / "baseline-core.jsonl").read_text(), old)
         self.assertTrue((session / "eval" / "previous" / "001-core.jsonl").exists())
         self.assertFalse((session / "eval" / "001-core.jsonl").exists())
+
+    def test_fresh_clock_survives_the_resume(self):
+        """--fresh-clock writes its new start at once, so a later plain resume keeps it."""
+        repo, session, args, env = self.rig()
+        self.run_phase(repo, args, env, "--setup-only")
+        setup_started = json.loads((session / "session.json").read_text())["started_at"]
+        self.run_phase(repo, args, env, "--resume", "--fresh-clock", "--close-reserve", "55m", "--skip-closeout")
+        restarted = json.loads((session / "session.json").read_text())["started_at"]
+        self.assertGreater(restarted, setup_started)
+        self.run_phase(repo, args, env, "--resume", "--close-reserve", "55m", "--skip-closeout")
+        self.assertEqual(json.loads((session / "session.json").read_text())["started_at"], restarted)
+
+    def test_topup_thickens_the_kept_baseline(self):
+        repo, session, args, env = self.rig()
+        proc = self.run_phase(repo, args, env, "--topup", "1", "--iterations", "1")
+        rows = [json.loads(line) for line in (session / "ledger.jsonl").read_text().splitlines()]
+        self.assertEqual([row["outcome"] for row in rows], ["keep"])
+        lines = (session / "eval" / "best-core.jsonl").read_text().splitlines()
+        self.assertEqual(len(lines), 2, "the keep plus one top-up pass")
 
     def test_resume_refuses_a_missing_session(self):
         tmp = Path(tempfile.mkdtemp())
