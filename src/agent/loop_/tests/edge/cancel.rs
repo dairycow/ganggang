@@ -160,6 +160,7 @@ async fn a_post_hook_does_not_fire_for_a_cancelled_call() {
         tools: None,
         command: format!("touch {}", posted.display()),
         timeout_secs: 10,
+        fail_closed: false,
     }]);
 
     let (result, _, events) = tokio::time::timeout(

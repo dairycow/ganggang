@@ -91,11 +91,27 @@ A denial is a normal tool error: the model reads the reason (capped at 2 KiB; a 
 
 ## Failure handling
 
-Hooks **fail open**. A non-zero exit, a timeout, output that is not valid decision JSON, or a spawn error becomes a warning and the run continues.
+Hooks **fail open**. A non-zero exit, a timeout, output that is not valid decision JSON, or a spawn error becomes a warning and the run continues. A `pre_tool` hook can opt out of this with `fail_closed = true`; see [Fail closed](#fail-closed).
 
 - The deadline is `timeout_secs`; on timeout the whole process group is killed.
 - stdout is capped at 64 KiB, and stderr keeps its last 8 KiB, which is quoted in warnings.
 - Aborting a run (`Esc` or `Ctrl+C`) kills a running hook's process group.
+
+### Fail closed
+
+A guard that fails open stops guarding when it breaks. Set `fail_closed = true` on a `pre_tool` hook so a hook that cannot produce a decision denies the call instead. The failure shapes are a timeout, a spawn error, a non-zero exit, and output that is not valid decision JSON. The failure text becomes the reason the model reads, capped like any other reason (2 KiB).
+
+An explicit `{"decision":"allow"}` still allows, and an abort (`Esc` or `Ctrl+C`) still interrupts the run rather than denying. The field applies to `pre_tool` only: `post_tool` and `run_end` hooks have nothing to deny, and the loader rejects the combination.
+
+```toml
+# ~/.gg/hooks.toml
+[[hooks]]
+event = "pre_tool"
+tools = ["bash"]
+command = "~/.gg/hooks/guard-bash.sh"
+timeout_secs = 5
+fail_closed = true
+```
 
 ## Recipes
 

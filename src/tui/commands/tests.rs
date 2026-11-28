@@ -167,6 +167,7 @@ async fn hooks_lists_the_project_hooks_and_the_files_left_unloaded() {
         tools: None,
         command: command.to_string(),
         timeout_secs: 10,
+        fail_closed: false,
     };
     let unloaded = "project hooks (/p/.gg/hooks.toml) are ignored until you trust /p".to_string();
     state.set_hooks(Hooks::with_project(

@@ -29,33 +29,46 @@ impl Hooks {
         }
         let payload = Payload::new(HookEvent::PreTool, cwd, session_id).with_tool(call);
         for hook in matched {
-            match run_hook(hook, &payload, cwd, abort).await {
+            let failure = match run_hook(hook, &payload, cwd, abort).await {
                 RunOutcome::Done {
                     stdout,
                     stderr,
                     success: true,
                     ..
                 } => match parse_decision(&stdout) {
-                    Ok(Decision::Allow) => {}
+                    Ok(Decision::Allow) => None,
                     Ok(Decision::Deny(reason)) => {
                         return PreOutcome::Deny {
                             reason: deny_reason(reason, hook),
                             warnings,
                         };
                     }
-                    Err(e) => warnings.push(invalid_output(HookEvent::PreTool, hook, &e, &stderr)),
+                    Err(e) => Some(invalid_output(HookEvent::PreTool, hook, &e, &stderr)),
                 },
                 RunOutcome::Done {
                     stderr,
                     success: false,
                     status,
                     ..
-                } => warnings.push(failed(HookEvent::PreTool, hook, &status, &stderr)),
+                } => Some(failed(HookEvent::PreTool, hook, &status, &stderr)),
                 RunOutcome::Failed { message } => {
-                    warnings.push(failed_message(HookEvent::PreTool, hook, &message));
+                    Some(failed_message(HookEvent::PreTool, hook, &message))
                 }
-                RunOutcome::TimedOut => warnings.push(timed_out(HookEvent::PreTool, hook)),
+                RunOutcome::TimedOut => Some(timed_out(HookEvent::PreTool, hook)),
                 RunOutcome::Interrupted => return PreOutcome::Interrupted,
+            };
+            match failure {
+                // A `fail_closed` hook must produce a decision: every
+                // failure shape denies, with the failure text as the
+                // model-facing reason. Earlier warnings ride along.
+                Some(message) if hook.fail_closed => {
+                    return PreOutcome::Deny {
+                        reason: fail_closed_reason(&message),
+                        warnings,
+                    };
+                }
+                Some(message) => warnings.push(message),
+                None => {}
             }
         }
         PreOutcome::Allow { warnings }
@@ -175,4 +188,13 @@ fn deny_reason(reason: Option<String>, hook: &Hook) -> String {
         Some(reason) if !reason.is_empty() => cap_text(&reason, REASON_CAP),
         _ => format!("`{}`", hook.command),
     }
+}
+
+/// The reason a `fail_closed` hook denies with: the failure message
+/// itself, capped like any other reason.
+fn fail_closed_reason(message: &str) -> String {
+    cap_text(
+        &format!("denied by fail-closed hook: {message}"),
+        REASON_CAP,
+    )
 }

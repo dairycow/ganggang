@@ -3,7 +3,9 @@
 //!
 //! A hook is not a plugin: it is a process, given one JSON object on stdin,
 //! that may print a deny decision for `pre_tool`. Failures are warnings and
-//! deliberately fail open — a broken guard must not wedge the agent.
+//! fail open by default — a broken guard must not wedge the agent — but a
+//! `pre_tool` hook with `fail_closed = true` denies on every failure shape
+//! instead.
 //!
 //! Hooks come from the user's `~/.gg/hooks.toml` first, then from project
 //! files: `.gg/hooks.toml` in the repo root and in each directory below it
@@ -64,6 +66,13 @@ pub struct Hook {
     /// Deadline for the whole invocation; the process group is killed.
     #[serde(default = "default_timeout_secs")]
     pub timeout_secs: u64,
+    /// A `pre_tool` hook that cannot produce a decision denies the call
+    /// instead of allowing it: a timeout, a spawn error, a non-zero exit,
+    /// or invalid JSON output all become a deny. The failure text is the
+    /// model-facing reason, capped like any other. Observe-only events
+    /// (`post_tool`, `run_end`) have nothing to deny, so it does not apply.
+    #[serde(default)]
+    pub fail_closed: bool,
 }
 
 impl Hook {
@@ -302,6 +311,13 @@ fn validate(hooks: &[Hook]) -> anyhow::Result<()> {
         }
         if hook.timeout_secs == 0 {
             anyhow::bail!("{at}.timeout_secs must be positive");
+        }
+        if hook.fail_closed && hook.event != HookEvent::PreTool {
+            anyhow::bail!(
+                "{at}.fail_closed applies to pre_tool hooks only, and `{}` observes {}",
+                hook.command,
+                hook.event.as_str()
+            );
         }
         match hook.event {
             HookEvent::PreTool | HookEvent::PostTool => {

@@ -403,6 +403,7 @@ async fn parallel_pre_tool_interruption_flushes_all_tool_results() {
         tools: None,
         command: script.display().to_string(),
         timeout_secs: 5,
+        fail_closed: false,
     }]);
 
     let mut registry = Registry::new();

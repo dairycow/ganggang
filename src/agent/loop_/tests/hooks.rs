@@ -19,6 +19,7 @@ fn hook(event: HookEvent, tools: Option<Vec<&str>>, command: &str) -> Hook {
         tools: tools.map(|tools| tools.into_iter().map(str::to_string).collect()),
         command: command.to_string(),
         timeout_secs: 10,
+        fail_closed: false,
     }
 }
 
@@ -167,6 +168,35 @@ async fn a_broken_pre_hook_warns_and_the_tool_still_runs() {
     assert_eq!(warnings.len(), 1);
     assert!(warnings[0].contains("pre_tool hook"));
     assert!(warnings[0].contains("exit 7"));
+}
+
+/// The `fail_closed` deny reaches the model as the tool result, with the
+/// failure text as the reason: the exact warning text of the fail-open
+/// case above.
+#[tokio::test]
+async fn a_fail_closed_hook_denies_the_call_through_the_loop() {
+    let dir = tempfile::tempdir().unwrap();
+    let marker = dir.path().join("touched");
+    let server = FakeServer::spawn(vec![
+        tool_call_response(&[("call_1", "touch", "{}")]),
+        text_response("done"),
+    ]);
+    let mut registry = Registry::new();
+    registry.register(Box::new(Touch(marker.clone())));
+    let mut guard = hook(HookEvent::PreTool, None, "exit 7");
+    guard.fail_closed = true;
+    let hooks = Hooks::new(vec![guard]);
+
+    let (result, entries, events) = drive_hooks(&server.base_url, registry, "go", hooks).await;
+
+    assert!(result.is_ok());
+    assert!(!marker.exists(), "fail-closed: the tool never ran");
+    let results = tool_results(&entries);
+    assert_eq!(results.len(), 1);
+    let seen = results[0].content.as_deref().unwrap_or_default();
+    assert!(seen.contains("denied by fail-closed hook"), "{seen}");
+    assert!(seen.contains("exit 7"), "{seen}");
+    assert!(warnings(&events).is_empty());
 }
 
 #[tokio::test]

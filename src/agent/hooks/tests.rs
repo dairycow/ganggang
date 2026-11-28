@@ -17,6 +17,7 @@ fn hook(event: HookEvent, tools: Option<Vec<&str>>, command: &str) -> Hook {
         tools: tools.map(|tools| tools.into_iter().map(str::to_string).collect()),
         command: command.to_string(),
         timeout_secs: DEFAULT_TIMEOUT_SECS,
+        fail_closed: false,
     }
 }
 
@@ -232,6 +233,7 @@ event = "pre_tool"
 tools = ["bash", "edit"]
 command = "guard.sh"
 timeout_secs = 5
+fail_closed = true
 
 [[hooks]]
 event = "run_end"
@@ -250,12 +252,14 @@ command = "notify.sh"
                 tools: Some(vec!["bash".into(), "edit".into()]),
                 command: "guard.sh".into(),
                 timeout_secs: 5,
+                fail_closed: true,
             },
             Hook {
                 event: HookEvent::RunEnd,
                 tools: None,
                 command: "notify.sh".into(),
                 timeout_secs: DEFAULT_TIMEOUT_SECS,
+                fail_closed: false,
             },
         ]
     );
@@ -298,6 +302,34 @@ fn invalid_configs_are_named_errors() {
             "{what}: unexpected error {err:#}"
         );
     }
+}
+
+/// `fail_closed` is a `pre_tool` decision: observe-only events have
+/// nothing to deny, so the loader refuses the combination, naming the
+/// hook.
+#[test]
+fn fail_closed_is_refused_outside_pre_tool() {
+    let dir = tempfile::tempdir().unwrap();
+    for event in ["post_tool", "run_end"] {
+        let path = write_file(
+            dir.path(),
+            &format!(
+                "[[hooks]]\nevent = \"{event}\"\ncommand = \"observe.sh\"\nfail_closed = true\n"
+            ),
+        );
+        let err = load_from(Some(&path), dir.path(), &[], false).unwrap_err();
+        let text = format!("{err:#}");
+        assert!(text.contains("fail_closed"), "{event}: {text}");
+        assert!(text.contains("pre_tool"), "{event}: {text}");
+        assert!(text.contains("observe.sh"), "{event}: {text}");
+    }
+
+    let path = write_file(
+        dir.path(),
+        "[[hooks]]\nevent = \"pre_tool\"\ncommand = \"guard.sh\"\nfail_closed = true\n",
+    );
+    let (hooks, _) = load_from(Some(&path), dir.path(), &[], false).unwrap();
+    assert!(hooks.specs()[0].fail_closed);
 }
 
 #[test]
@@ -723,6 +755,176 @@ async fn a_spawn_failure_warns_and_allows() {
         }
         other => panic!("expected allow, got {other:?}"),
     }
+}
+
+/// A `fail_closed` `pre_tool` hook denies on every failure shape, with the
+/// failure text as the model-facing reason. One test per shape, each next
+/// to its fail-open counterpart above.
+
+#[tokio::test]
+async fn a_fail_closed_hook_denies_a_timeout() {
+    let mut guard = hook(HookEvent::PreTool, None, "sleep 5");
+    guard.fail_closed = true;
+    guard.timeout_secs = 1;
+    let hooks = Hooks::new(vec![guard]);
+
+    match hooks
+        .pre_tool(
+            &call("read", json!({})),
+            None,
+            &std::env::temp_dir(),
+            &abort(),
+        )
+        .await
+    {
+        PreOutcome::Deny { reason, warnings } => {
+            assert!(warnings.is_empty());
+            assert!(reason.contains("denied by fail-closed hook"), "{reason}");
+            assert!(reason.contains("timed out after 1s"), "{reason}");
+        }
+        other => panic!("expected deny, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn a_fail_closed_hook_denies_a_spawn_error() {
+    let missing = std::env::temp_dir().join("gg-hook-missing-dir");
+    let mut guard = hook(HookEvent::PreTool, None, "true");
+    guard.fail_closed = true;
+    let hooks = Hooks::new(vec![guard]);
+
+    match hooks
+        .pre_tool(&call("read", json!({})), None, &missing, &abort())
+        .await
+    {
+        PreOutcome::Deny { reason, warnings } => {
+            assert!(warnings.is_empty());
+            assert!(reason.contains("denied by fail-closed hook"), "{reason}");
+            assert!(reason.contains("failed to spawn"), "{reason}");
+        }
+        other => panic!("expected deny, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn a_fail_closed_hook_denies_a_non_zero_exit() {
+    let mut guard = hook(HookEvent::PreTool, None, "echo boom >&2; exit 3");
+    guard.fail_closed = true;
+    let hooks = Hooks::new(vec![guard]);
+
+    match hooks
+        .pre_tool(
+            &call("read", json!({})),
+            None,
+            &std::env::temp_dir(),
+            &abort(),
+        )
+        .await
+    {
+        PreOutcome::Deny { reason, warnings } => {
+            assert!(warnings.is_empty());
+            assert!(reason.contains("denied by fail-closed hook"), "{reason}");
+            assert!(reason.contains("exit 3"), "{reason}");
+            assert!(reason.contains("boom"), "{reason}");
+        }
+        other => panic!("expected deny, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn a_fail_closed_hook_denies_invalid_json_output() {
+    let mut guard = hook(HookEvent::PreTool, None, "echo why >&2; printf 'not json'");
+    guard.fail_closed = true;
+    let hooks = Hooks::new(vec![guard]);
+
+    match hooks
+        .pre_tool(
+            &call("read", json!({})),
+            None,
+            &std::env::temp_dir(),
+            &abort(),
+        )
+        .await
+    {
+        PreOutcome::Deny { reason, warnings } => {
+            assert!(warnings.is_empty());
+            assert!(reason.contains("denied by fail-closed hook"), "{reason}");
+            assert!(reason.contains("invalid"), "{reason}");
+            assert!(reason.contains("why"), "{reason}");
+        }
+        other => panic!("expected deny, got {other:?}"),
+    }
+}
+
+/// Without `fail_closed` the same four shapes stay warnings that allow:
+/// fail-open is still the default.
+async fn assert_warns_and_allows(guard: Hook, cwd: &Path) {
+    let hooks = Hooks::new(vec![guard]);
+    match hooks
+        .pre_tool(&call("read", json!({})), None, cwd, &abort())
+        .await
+    {
+        PreOutcome::Allow { warnings } => assert_eq!(warnings.len(), 1, "{warnings:?}"),
+        other => panic!("expected allow, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn without_fail_closed_the_same_failures_warn_and_allow() {
+    let temp = std::env::temp_dir();
+    let missing = temp.join("gg-hook-missing-dir");
+    let mut slow = hook(HookEvent::PreTool, None, "sleep 5");
+    slow.timeout_secs = 1;
+
+    assert_warns_and_allows(slow, &temp).await;
+    assert_warns_and_allows(hook(HookEvent::PreTool, None, "true"), &missing).await;
+    assert_warns_and_allows(hook(HookEvent::PreTool, None, "exit 3"), &temp).await;
+    assert_warns_and_allows(hook(HookEvent::PreTool, None, "printf 'not json'"), &temp).await;
+}
+
+/// `fail_closed` denies only when no decision could be produced: an
+/// explicit allow decision still allows.
+#[tokio::test]
+async fn a_fail_closed_hook_that_prints_allow_still_allows() {
+    let mut guard = hook(HookEvent::PreTool, None, r#"printf '{"decision":"allow"}'"#);
+    guard.fail_closed = true;
+    let hooks = Hooks::new(vec![guard]);
+
+    let outcome = hooks
+        .pre_tool(
+            &call("read", json!({})),
+            None,
+            &std::env::temp_dir(),
+            &abort(),
+        )
+        .await;
+    assert!(matches!(outcome, PreOutcome::Allow { warnings } if warnings.is_empty()));
+}
+
+/// The user's abort outranks the guard: interrupting a `fail_closed` hook
+/// ends the run rather than denying the call.
+#[tokio::test]
+async fn an_abort_during_a_fail_closed_hook_still_interrupts() {
+    let mut guard = hook(HookEvent::PreTool, None, "sleep 5");
+    guard.fail_closed = true;
+    let hooks = Hooks::new(vec![guard]);
+    let abort = Arc::new(AtomicBool::new(false));
+    let flag = abort.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        flag.store(true, Ordering::Relaxed);
+    });
+
+    let outcome = hooks
+        .pre_tool(
+            &call("read", json!({})),
+            None,
+            &std::env::temp_dir(),
+            &abort,
+        )
+        .await;
+
+    assert!(matches!(outcome, PreOutcome::Interrupted));
 }
 
 #[tokio::test]
