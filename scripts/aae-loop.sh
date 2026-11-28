@@ -233,17 +233,13 @@ checkpoint() {
 
 # --- the benchmark endpoint ---------------------------------------------------
 EP_URL=""; EP_MODEL=""; EP_CTX="0"; EP_KEY=""; EP_MAXTOK="0"; EP_LABEL=""; EP_KEYENV="-"; EP_CONCURRENCY=""
-PRESETS_TOML="$ROOT/src/config/presets.toml"
 resolve_endpoint() {
   local line
-  # --presets is spelled out because state.py applies its presets default to
-  # `endpoint` only: a provider that lives only in gg's shipped presets would
-  # crash the key lookup with presets unset.
-  line=$(PY state endpoint --name "$ENDPOINT" --presets "$PRESETS_TOML" ${ENDPOINT_MODEL:+--model "$ENDPOINT_MODEL"}) || exit 1
+  line=$(PY state endpoint --name "$ENDPOINT" ${ENDPOINT_MODEL:+--model "$ENDPOINT_MODEL"}) || exit 1
   IFS=$'\t' read -r EP_URL EP_MODEL EP_CTX EP_MAXTOK <<< "$line"
   # The key goes into the environment of the eval's gg processes only: never
   # into a file, a log or the editor's prompt.
-  EP_KEY=$(PY state endpoint-key --name "$ENDPOINT" --presets "$PRESETS_TOML") || EP_KEY=""
+  EP_KEY=$(PY state endpoint-key --name "$ENDPOINT") || EP_KEY=""
   EP_LABEL="$ENDPOINT"
   if [[ -z "$LATENCY" ]]; then
   LATENCY=$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import decide; print(",".join(map(str, decide.PRESETS[decide.preset_name(sys.argv[2])])))' "$AAE" "$ENDPOINT")
@@ -326,6 +322,11 @@ run_editor() {  # prompt session-file timeout-secs stdout stderr rc-file
 
 # --- git ---------------------------------------------------------------------
 restore_best() {
+  # A kill during the re-measure cherry-pick can leave the pick in progress;
+  # abort it, or the next pick refuses while a pick is thought to be running.
+  if git -C "$ROOT" rev-parse --verify -q CHERRY_PICK_HEAD >/dev/null; then
+    git -C "$ROOT" cherry-pick --abort >/dev/null 2>&1 || true
+  fi
   git -C "$ROOT" reset --hard -q "$BEST_COMMIT"
   git -C "$ROOT" clean -fdq
   rm -f "$ROOT/AAE-HYPOTHESIS.md" "$ROOT/AAE-DESIGN-REVIEW.md"

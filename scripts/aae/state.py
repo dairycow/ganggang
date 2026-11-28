@@ -50,11 +50,12 @@ def upsert(path: Path, data: dict) -> None:
 
 
 def parse_pairs(pairs: list[str]) -> dict:
-    """``key=json`` pairs; a bare word is the JSON string."""
+    """``key=json`` pairs; a bare word is the JSON string. An empty value is
+    the empty string: a session on a detached HEAD saves ``branch=``."""
     out: dict = {}
     for pair in pairs:
-        key, _, raw = pair.partition("=")
-        if not key or not raw:
+        key, sep, raw = pair.partition("=")
+        if not key or not sep:
             raise SystemExit(f"FAIL: expected key=json (got: {pair})")
         try:
             out[key] = json.loads(raw)

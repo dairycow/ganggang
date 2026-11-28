@@ -465,7 +465,7 @@ async fn parallel_pre_tool_interruption_flushes_all_tool_results() {
 }
 
 #[tokio::test]
-async fn abort_during_dispatch_parallel_emits_clean_aborts() {
+async fn abort_during_concurrent_dispatch_emits_clean_aborts() {
     let abort = Arc::new(AtomicBool::new(false));
     let server = FakeServer::spawn(vec![tool_call_response(&[
         ("c1", "slow_ro", r#"{"label":"one"}"#),

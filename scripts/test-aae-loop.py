@@ -701,6 +701,42 @@ class LoopEndToEndTest(unittest.TestCase):
         self.assertIn("resuming speed-", proc.stdout)
         self.assert_keep_then_discard(proc, repo, session)
 
+    def test_a_detached_head_saves_an_empty_branch_and_resumes(self):
+        """A session opened on a detached HEAD records branch="" and resumes detached."""
+        repo, session, args, env = self.rig()
+        git(repo, "checkout", "-q", "--detach")
+        self.run_phase(repo, args, env, "--setup-only")
+        self.assertEqual(json.loads((session / "session.json").read_text())["branch"], "")
+        proc = self.run_phase(repo, args, env, "--resume", "--iterations", "2", "--fresh-clock")
+        self.assert_keep_then_discard(proc, repo, session)
+
+    def test_resume_clears_a_stale_cherry_pick(self):
+        """A kill during the re-measure pick leaves a pick in progress; the resume clears it."""
+        repo, session, args, env = self.rig()
+        self.run_phase(repo, args, env, "--setup-only", "--tag", "stale")
+        # The leftovers of a kill during a re-measure pick: a commit that
+        # conflicts with the current tree is half-applied. The candidate ref
+        # the loop keeps marks the touched path as the loop's own dirt.
+        git(repo, "checkout", "-qb", "stray")
+        (repo / "src" / "lib.txt").write_text("diverge\n", encoding="utf-8")
+        git(repo, "commit", "-qam", "diverge")
+        candidate = git(repo, "rev-parse", "HEAD").strip()
+        (repo / "src" / "lib.txt").write_text("stray\n", encoding="utf-8")
+        git(repo, "commit", "-qam", "stray")
+        stray = git(repo, "rev-parse", "HEAD").strip()
+        git(repo, "checkout", "-q", "aae/test")
+        git(repo, "update-ref", "refs/aae/stale/candidate", candidate)
+        pick = subprocess.run(["git", "-C", str(repo), "cherry-pick", stray], capture_output=True, text=True)
+        self.assertNotEqual(pick.returncode, 0, pick.stderr)
+        self.assertEqual(subprocess.run(
+            ["git", "-C", str(repo), "rev-parse", "-q", "--verify", "CHERRY_PICK_HEAD"],
+            capture_output=True).returncode, 0)
+        proc = self.run_phase(repo, args, env, "--tag", "stale", "--resume", "--iterations", "2")
+        self.assertEqual(subprocess.run(
+            ["git", "-C", str(repo), "rev-parse", "-q", "--verify", "CHERRY_PICK_HEAD"],
+            capture_output=True).returncode, 1)
+        self.assert_keep_then_discard(proc, repo, session)
+
     def test_setup_refuses_a_baseline_that_passes_nothing(self):
         """A benchmark that cannot authenticate must stop the night, not feed it a void."""
         repo, session, args, env = self.rig()
