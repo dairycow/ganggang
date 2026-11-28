@@ -428,6 +428,8 @@ fn resume_seeds_thinking_before_the_text() {
             tool_call_id: None,
             usage: None,
             is_error: false,
+            timings: None,
+            duration_ms: None,
         },
     };
     let entries = vec![
@@ -443,6 +445,8 @@ fn resume_seeds_thinking_before_the_text() {
                 tool_call_id: None,
                 usage: None,
                 is_error: false,
+                timings: None,
+                duration_ms: None,
             },
         },
         assistant(Some("pondered"), Some("hello")),
@@ -473,6 +477,8 @@ fn resume_seeds_a_recorded_run_error_as_its_failure_line() {
                 tool_call_id: None,
                 usage: None,
                 is_error: false,
+                timings: None,
+                duration_ms: None,
             },
         },
         Entry::Error {

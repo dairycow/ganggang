@@ -57,13 +57,31 @@ impl Agent {
             usage: None,
             is_error: false,
             reasoning: None,
+            timings: None,
+            duration_ms: None,
         })
     }
 
+    /// Record a result for a call that never ran: denied by a `pre_tool`
+    /// hook, aborted or cut off before execution, unknown, or given
+    /// arguments that were not JSON. The session leaves `duration_ms` out.
     pub(super) fn push_tool_result(
         &mut self,
         call_id: &str,
         result: &ToolResult,
+    ) -> anyhow::Result<()> {
+        self.push_tool_result_timed(call_id, result, None)
+    }
+
+    /// Record a result with the time its tool ran, in milliseconds, as
+    /// [`TimedResult::into_parts`](crate::agent::tools::TimedResult::into_parts)
+    /// hands it back. `None` means the registry answered without running
+    /// the tool, and the key stays out of the session.
+    pub(super) fn push_tool_result_timed(
+        &mut self,
+        call_id: &str,
+        result: &ToolResult,
+        duration_ms: Option<u64>,
     ) -> anyhow::Result<()> {
         self.push_entry(Message {
             role: Role::ToolResult,
@@ -73,6 +91,8 @@ impl Agent {
             usage: None,
             is_error: result.is_error,
             reasoning: None,
+            timings: None,
+            duration_ms,
         })
     }
 }

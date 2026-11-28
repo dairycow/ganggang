@@ -1,6 +1,7 @@
 //! Scripted-model tests for the loop: canned responses from [`fake`],
 //! requests recorded and replay-asserted.
 
+mod bench;
 mod compact;
 mod edge;
 mod fake;

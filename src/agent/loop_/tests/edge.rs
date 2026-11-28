@@ -14,6 +14,7 @@ mod reasoning;
 mod retry;
 mod stream_abort;
 mod time_budget;
+mod timing;
 
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;

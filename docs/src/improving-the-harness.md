@@ -47,6 +47,19 @@ The editor may not touch `scripts/`, `Cargo.toml`, `Cargo.lock`, `fixtures/`, `b
 
 The heldout tasks live in `scripts/eval.sh`. The editor is told not to inspect the eval definitions, but the file is in the repository. Treat the heldout pass as an overfitting smoke test, not a blind benchmark.
 
+The core suite is tasks T1 to T9 and the speed tasks S1 to S4: a job that outlasts the bash timeout, five reads that belong in one turn, and two multi-step edits. `EVAL_CONCURRENCY` runs that many tasks at once. The endpoint is a local Strata server by default; `EVAL_MAX_CONTEXT`, `EVAL_MODEL` and `GG_API_KEY` name a cloud endpoint instead.
+
+## An AAE session
+
+`scripts/aae-loop.sh` runs an unattended Agentic Algorithm Engineering (AAE) session: one falsifiable hypothesis per experiment, measured, and kept only if it wins. It is the long form of the loop above, for a night rather than an afternoon, and it optimises speed.
+
+- **Roles.** A supervisor owns git, the gates, the benchmark, the ledger and the report. Each experiment, a fresh headless `gg` reads the program in `.agents/skills/aae/reference/program.md`, writes one hypothesis and leaves one minimal change uncommitted. The supervisor checks it, commits it through the repository's own gate, builds it and measures it.
+- **Metric.** Suite model-seconds, estimated from counts: `turns × a + generated tokens × b + prompt tokens / 1000 × c`. On a cloud model one request has a fixed cost, so an avoided round trip is worth more than hundreds of prompt tokens. The pass rate has to hold on the core tasks, the public heldout and a private heldout that lives outside the repository.
+- **Classes.** Behavioural changes, anything the model sees, are judged on the live benchmark. Deterministic changes are judged by the benches in `scripts/bench.sh`. Design cleanups are judged by the gates and non-regression.
+- **Output.** Under `~/.gg/aae/<tag>/`: a numbered patch per kept change in `patches/`, `results.tsv`, and `report/report.md` with a trajectory of the suite score and one entry per experiment.
+
+Nothing is merged or pushed. `--endpoint NAME` takes the benchmark provider from `~/.gg/config.toml` or gg's presets; its key reaches the eval through the environment and is never written to disk. The `aae` skill lists the steps.
+
 ## Skills
 
 Two repository skills carry the procedure:

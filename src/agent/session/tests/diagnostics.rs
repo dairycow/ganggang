@@ -89,6 +89,8 @@ fn a_persisted_error_entry_loads_with_its_history() {
                 usage: None,
                 is_error: false,
                 reasoning: None,
+                timings: None,
+                duration_ms: None,
             },
         })
         .unwrap();

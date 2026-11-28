@@ -125,6 +125,8 @@ fn appended_conversation_round_trips_through_the_file() {
                 usage: None,
                 is_error: false,
                 reasoning: None,
+                timings: None,
+                duration_ms: None,
             },
         },
         entry_message(Some("out"), vec![], Some("call_1".into()), true),
@@ -176,6 +178,8 @@ fn entry_message(
             usage: None,
             is_error,
             reasoning: None,
+            timings: None,
+            duration_ms: None,
         },
     }
 }
@@ -424,6 +428,8 @@ fn resume_repairs_dangling_tool_calls_on_both_disk_and_memory() {
             usage: None,
             is_error: false,
             reasoning: None,
+            timings: None,
+            duration_ms: None,
         },
     };
     store.append(&assistant).unwrap();

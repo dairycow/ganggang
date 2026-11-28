@@ -36,6 +36,8 @@ fn base_message() -> Message {
         usage: None,
         is_error: false,
         reasoning: None,
+        timings: None,
+        duration_ms: None,
     }
 }
 
