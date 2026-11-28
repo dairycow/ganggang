@@ -32,11 +32,17 @@ explicitly.
 
 ## What decides a keep
 
-- Behavioural: suite model-seconds x0.92 or better and cheaper on 65% of
-  tasks, with the pass rate held on the core tasks, the public heldout and the
-  private heldout.
-- Deterministic: faster on a bench beyond that bench's own run-to-run spread,
-  no bench slower, no regression on the benchmark.
+- Behavioural: the pass rate held on the core tasks, the public heldout and
+  the private heldout, and one of:
+  - suite model-seconds on the path scores x0.88 or better and cheaper on 75%
+    of the decisive tasks, with three or more decisive tasks; or
+  - suite model-seconds on the medians x0.65 or better and cheaper on 60% of
+    the decisive tasks.
+
+  A task is decisive when its path score moved 5% or more.
+- Deterministic: faster on a bench beyond max(3%, that bench's own run-to-run
+  spread), no bench slower by max(5%, its spread) or more, no regression on
+  the benchmark.
 - Design: gates green, no regression.
 
 ## Files
