@@ -144,9 +144,10 @@ async fn a_parallel_batch_pairs_each_result_with_its_own_duration() {
     assert!(parts.next().is_none(), "one result per call");
 
     assert_eq!(first.output, "slept 60");
+    let first_ms = first_ms.expect("the first call ran");
     assert!(
-        first_ms.expect("the first call ran") >= 40,
-        "the 60 ms call"
+        (40..180).contains(&first_ms),
+        "the 60 ms call records its own time, not the batch's: {first_ms}"
     );
     assert!(unknown.is_error);
     assert_eq!(unknown.output, "unknown tool: ghost");

@@ -222,14 +222,15 @@ fn call_ids(lines: &[Value]) -> Vec<&str> {
 }
 
 /// `duration_ms` of a tool result line, checked to read as milliseconds:
-/// at least `floor`, and below a value no sub-second sleep could reach.
-fn duration_ms(line: &Value, floor: u64) -> u64 {
+/// at least `floor`, and below `ceiling` — pass `10_000` where only the
+/// sub-second sanity bound is wanted.
+fn duration_ms(line: &Value, floor: u64, ceiling: u64) -> u64 {
     let ms = line["message"]["duration_ms"]
         .as_u64()
         .unwrap_or_else(|| panic!("no duration_ms on {line}"));
     assert!(
-        floor <= ms && ms < 10_000,
-        "a sleep of about {floor} ms recorded as {ms} ms"
+        (floor..ceiling).contains(&ms),
+        "expected {floor}..{ceiling} ms, recorded as {ms} ms"
     );
     ms
 }
@@ -335,8 +336,8 @@ async fn a_tool_records_its_duration_on_the_sequential_path() {
     );
     assert_eq!(lines[0]["message"]["content"], "slept 60");
     assert_eq!(lines[1]["message"]["content"], "slept 60");
-    duration_ms(&lines[0], 40);
-    duration_ms(&lines[1], 40);
+    duration_ms(&lines[0], 40, 10_000);
+    duration_ms(&lines[1], 40, 10_000);
 }
 
 /// Two read-only calls run together. The results still come back in call
@@ -369,8 +370,10 @@ async fn a_tool_records_its_duration_on_the_concurrent_path() {
     );
     assert_eq!(lines[0]["message"]["content"], "slept 60");
     assert_eq!(lines[1]["message"]["content"], "slept 300");
-    duration_ms(&lines[0], 40);
-    duration_ms(&lines[1], 200);
+    // The short call is bounded above, under the long one's floor: a
+    // regression charging the batch's total to each call fails here.
+    duration_ms(&lines[0], 40, 180);
+    duration_ms(&lines[1], 200, 10_000);
 }
 
 /// An unknown tool, arguments that were not JSON, and a rejected
@@ -561,7 +564,7 @@ async fn the_session_file_carries_both_keys_and_replay_carries_neither() {
     assert_eq!(lines.len(), 5);
     assert_eq!(lines[1]["message"].get("timings"), None);
     assert_eq!(lines[2]["message"]["timings"], timings_as_serialised());
-    duration_ms(&lines[3], 40);
+    duration_ms(&lines[3], 40, 10_000);
     assert!(
         lines[4]["message"].get("timings").is_none(),
         "the second response reported none"
