@@ -180,22 +180,21 @@ async fn a_stopped_parallel_batch_reports_no_durations() {
     }
 }
 
-/// The untimed paths are the same runs without the timing: same results,
-/// same order.
+/// The untimed path is the same run without the timing: same result.
+/// (`dispatch` next to `dispatch_timed`; the batch has only the timed
+/// path.)
 #[tokio::test]
-async fn the_untimed_paths_return_the_results_of_the_timed_ones() {
+async fn the_untimed_path_returns_the_result_of_the_timed_one() {
     let registry = nap_registry();
-    let calls = [
-        call("c1", "nap", json!({"ms": 1})),
-        call("c2", "ghost", json!({})),
-    ];
 
     let single = registry
         .dispatch(&call("c1", "nap", json!({"ms": 1})), &Cancel::none())
         .await;
-    let batch = registry.dispatch_parallel(&calls, &Cancel::none()).await;
+    let (timed, _) = registry
+        .dispatch_timed(&call("c1", "nap", json!({"ms": 1})), &Cancel::none())
+        .await
+        .into_parts();
 
     assert_eq!(single.output, "slept 1");
-    let outputs: Vec<String> = batch.into_iter().map(|r| r.output).collect();
-    assert_eq!(outputs, ["slept 1", "unknown tool: ghost"]);
+    assert_eq!(timed.output, "slept 1");
 }

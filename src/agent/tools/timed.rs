@@ -6,8 +6,10 @@
 //! running the tool (arguments that were not JSON, an unknown name, a
 //! stop request already in effect, a rejected parameter) reports no
 //! duration, which is how the loop tells a call that ran from one that
-//! never started. A call waiting for a slot in a parallel batch is timed
-//! from when it starts, so the wait is never charged to the tool.
+//! never started; so does a call whose tool task panicked, which comes
+//! back as an error result saying so. A call waiting for a slot in a
+//! parallel batch is timed from when it starts, so the wait is never
+//! charged to the tool.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -19,13 +21,14 @@ use super::{Cancel, Registry, ToolCall, ToolResult, unknown_args};
 pub struct TimedResult {
     pub result: ToolResult,
     /// Wall-clock time spent in `Tool::execute`; `None` when the registry
-    /// answered without running the tool.
+    /// answered without running the tool, or the tool's task panicked.
     pub elapsed: Option<Duration>,
 }
 
 impl TimedResult {
-    /// An error the registry produced itself: the tool never ran, so
-    /// there is no duration.
+    /// An error carrying no duration: either the registry produced it
+    /// itself, so the tool never ran, or the tool's task panicked
+    /// mid-run and the batch joins the error in its place.
     pub fn err(output: String) -> Self {
         Self {
             result: ToolResult::err(output),
@@ -73,9 +76,12 @@ impl Registry {
         }
     }
 
-    /// [`Registry::dispatch_parallel`], with each call's execution time.
-    /// Timed results come back in the exact original call order, like the
-    /// results do.
+    /// Execute a slice of calls concurrently (bounded at 8 in-flight),
+    /// returning results in the exact original call order, each with the
+    /// time its own call took. Every call gets the user's stop request:
+    /// one that has not started when it lands is answered without
+    /// running, and one already running sees it through the same
+    /// [`Cancel`] a sequential call would.
     pub async fn dispatch_parallel_timed(
         &self,
         calls: &[ToolCall],

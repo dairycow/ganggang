@@ -184,23 +184,6 @@ impl Registry {
     pub async fn dispatch(&self, call: &ToolCall, cancel: &Cancel) -> ToolResult {
         self.dispatch_timed(call, cancel).await.result
     }
-
-    /// Execute a slice of calls concurrently (bounded at 8 in-flight),
-    /// returning results in the exact original call order. Every call gets
-    /// the user's stop request: one that has not started when it lands is
-    /// answered without running, and one already running sees it through
-    /// the same [`Cancel`] a sequential call would.
-    ///
-    /// The results alone; the agent loop records how long each call took,
-    /// so it reads [`dispatch_parallel_timed`](Self::dispatch_parallel_timed).
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub async fn dispatch_parallel(&self, calls: &[ToolCall], cancel: &Cancel) -> Vec<ToolResult> {
-        self.dispatch_parallel_timed(calls, cancel)
-            .await
-            .into_iter()
-            .map(|timed| timed.result)
-            .collect()
-    }
 }
 
 /// Reject arguments naming parameters the tool's schema does not declare.

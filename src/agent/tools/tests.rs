@@ -89,7 +89,12 @@ async fn a_stopped_run_starts_nothing_from_a_parallel_batch() {
         call("echo", serde_json::json!({"text": "b"})),
     ];
 
-    let results = registry.dispatch_parallel(&calls, &cancel).await;
+    let results = registry
+        .dispatch_parallel_timed(&calls, &cancel)
+        .await
+        .into_iter()
+        .map(|timed| timed.result)
+        .collect::<Vec<_>>();
     assert_eq!(results.len(), 2, "every call still gets its result");
     assert!(
         results
@@ -110,7 +115,12 @@ async fn a_parallel_batch_runs_every_call_and_keeps_their_order() {
         call("echo", serde_json::json!({"text": "second"})),
     ];
 
-    let results = registry.dispatch_parallel(&calls, &Cancel::none()).await;
+    let results = registry
+        .dispatch_parallel_timed(&calls, &Cancel::none())
+        .await
+        .into_iter()
+        .map(|timed| timed.result)
+        .collect::<Vec<_>>();
     let outputs: Vec<&str> = results.iter().map(|r| r.output.as_str()).collect();
     assert_eq!(outputs, ["first", "second"]);
     assert!(results.iter().all(|r| !r.is_error), "{results:?}");
@@ -189,7 +199,7 @@ fn declarations_use_the_function_shape() {
 }
 
 #[tokio::test]
-async fn dispatch_and_dispatch_parallel_reject_unknown_parameters() {
+async fn dispatch_rejects_unknown_parameters_on_both_paths() {
     let mut registry = Registry::new();
     registry.register(Box::new(Echo));
 
@@ -201,7 +211,12 @@ async fn dispatch_and_dispatch_parallel_reject_unknown_parameters() {
         "invalid arguments for echo: unknown parameter(s) \"extra\" (valid: text)"
     );
 
-    let par = registry.dispatch_parallel(&[c], &Cancel::none()).await;
+    let par = registry
+        .dispatch_parallel_timed(&[c], &Cancel::none())
+        .await
+        .into_iter()
+        .map(|timed| timed.result)
+        .collect::<Vec<_>>();
     assert_eq!(par.len(), 1);
     assert!(par[0].is_error);
     assert_eq!(par[0].output, seq.output);
