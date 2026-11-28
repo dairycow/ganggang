@@ -402,7 +402,11 @@ class StateAndCompareTest(unittest.TestCase):
         self.assertEqual(json.loads(out.read_text())[0]["label"], "local")
         confirm = self.tmp / "confirmation.json"
         module("compare", "confirm", "--out", confirm, "--latency", LATENCY, "--base-core", base, "--cand-core", cand, *LOOSE)
-        self.assertTrue(json.loads(confirm.read_text())["confirmed"])
+        # Core evidence alone is not a confirmation: both sides must report a
+        # held pass rate, or the verdict is refuted and says what was missing.
+        self.assertFalse(json.loads(confirm.read_text())["confirmed"])
+        self.assertEqual(json.loads(confirm.read_text())["verdict"], "refuted")
+        self.assertIn("no heldout evidence", json.loads(confirm.read_text())["reason"])
         small = write_records(self.tmp / "small.jsonl", [record(names=("H1", "H2"), turns=(3, 5))])
         failing = write_records(self.tmp / "failing.jsonl", [record(names=("H1", "H2"), turns=(3, 5), fails=("H2",))])
         module("compare", "confirm", "--out", confirm, "--latency", LATENCY, "--base-core", base, "--cand-core", cand,
@@ -800,12 +804,16 @@ class LoopEndToEndTest(unittest.TestCase):
         """--fresh-clock writes its new start at once, so a later plain resume keeps it."""
         repo, session, args, env = self.rig()
         self.run_phase(repo, args, env, "--setup-only")
-        setup_started = json.loads((session / "session.json").read_text())["started_at"]
+        saved = json.loads((session / "session.json").read_text())
+        aged = saved["started_at"] - 1000
+        saved["started_at"] = aged
+        (session / "session.json").write_text(json.dumps(saved), encoding="utf-8")
         self.run_phase(repo, args, env, "--resume", "--fresh-clock", "--close-reserve", "55m", "--skip-closeout")
         restarted = json.loads((session / "session.json").read_text())["started_at"]
-        self.assertGreater(restarted, setup_started)
+        self.assertGreater(restarted, aged + 500, "the restarted clock replaced the old start")
         self.run_phase(repo, args, env, "--resume", "--close-reserve", "55m", "--skip-closeout")
-        self.assertEqual(json.loads((session / "session.json").read_text())["started_at"], restarted)
+        self.assertEqual(json.loads((session / "session.json").read_text())["started_at"], restarted,
+                         "a plain resume keeps the restarted clock")
 
     def test_topup_thickens_the_kept_baseline(self):
         repo, session, args, env = self.rig()
