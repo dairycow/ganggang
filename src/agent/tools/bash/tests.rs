@@ -3,6 +3,7 @@ use std::process::Stdio;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use super::joblog::JOB_LOG;
 use super::output::{prefix_string, suffix_string};
 use super::*;
 use crate::nested::{DEPTH, MAX_TURNS_CAP, PARENT_MODEL, PARENT_SESSION, TOOL_CAP};
@@ -99,6 +100,74 @@ async fn nonzero_exit_is_an_error_result_with_output() {
         r.output.contains("boom"),
         "stderr must be captured: {}",
         r.output
+    );
+}
+
+/// What a command's `env` printed, as name to value.
+fn env_seen(output: &str) -> BTreeMap<String, String> {
+    output
+        .lines()
+        .filter_map(|line| line.split_once('='))
+        .map(|(name, value)| (name.to_string(), value.to_string()))
+        .collect()
+}
+
+/// The names a command's `env` printed, in order.
+fn seen_keys(seen: &BTreeMap<String, String>) -> Vec<&str> {
+    seen.keys().map(String::as_str).collect()
+}
+
+/// `env_policy = "strip"` reaches every command the tool runs: a
+/// secret-shaped variable is gone from its environment and every other one
+/// stays, the job log and the nest included. The `!` shell's runner takes
+/// no filter and leaves the environment exactly as it found it.
+#[tokio::test]
+async fn a_strip_filter_removes_secret_shaped_variables_from_the_command() {
+    use crate::config::Config;
+    use crate::secrets::{EnvFilter, EnvPolicy};
+
+    let mut cfg = Config::default();
+    cfg.env_policy = EnvPolicy::Strip;
+    let filter = EnvFilter::from_config(&cfg);
+    assert!(!filter.should_strip(JOB_LOG));
+
+    // The same tool without the filter is the baseline: what a command
+    // inherits once the nest and the job log are applied. Each tool has a
+    // log of its own, so the log's path is not compared, only its presence.
+    let baseline = env_seen(&run("env", None).await.output);
+    let tool = BashTool::new(std::env::temp_dir(), 30, no_nest()).with_env_filter(filter.clone());
+    let r = run_on(&tool, "env").await;
+    assert!(!r.is_error, "{}", r.output);
+    let seen = env_seen(&r.output);
+    for (name, value) in &baseline {
+        if name == JOB_LOG {
+            continue;
+        }
+        if filter.should_strip(name) {
+            assert!(!seen.contains_key(name), "{name} should be gone");
+        } else {
+            assert_eq!(seen.get(name), Some(value), "{name} should stay");
+        }
+    }
+    assert!(seen.contains_key(JOB_LOG), "the job log is still set");
+
+    let before: BTreeMap<String, String> = std::env::vars().collect();
+    let outcome = run_bash(
+        "env",
+        &std::env::temp_dir(),
+        Duration::from_secs(30),
+        OUTPUT_CAP,
+        &no_cancel(),
+        None,
+    )
+    .await;
+    let BashOutcome::Done { output, .. } = outcome else {
+        panic!("env did not finish: {outcome:?}");
+    };
+    assert_eq!(
+        seen_keys(&env_seen(&output)),
+        seen_keys(&before),
+        "nothing removed, nothing added"
     );
 }
 

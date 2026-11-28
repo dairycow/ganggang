@@ -1,11 +1,13 @@
 //! Configuration: defaults < user file < project file < environment
 //! (spec §16). CLI flags sit above everything and are applied via
-//! [`Config::apply_cli`] after [`load`].
+//! [`Config::apply_cli`] after [`load`]. `~/.gg/keys.toml` stands with the
+//! user file: each of its keys fills a provider the files left without one.
 //!
 //! An invalid value is an error wherever it comes from — a typo'd
 //! `GG_MAX_TURNS` or a string-typed `max_tokens` must fail loudly,
 //! never silently fall back to a default that hides the mistake.
 
+mod debug;
 pub mod providers;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -17,8 +19,8 @@ use crate::llm::{ApiKind, AuthStyle};
 pub use providers::{Endpoint, ProviderConfig};
 
 /// `GG_BASE_URL` and `GG_API_KEY`: the environment's endpoint keys, for a
-/// provider switched to later.
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
+/// provider switched to later. `Debug` prints the key as set or not.
+#[derive(Default, Clone, PartialEq, Eq)]
 struct EnvOverrides {
     base_url: Option<String>,
     /// `Some(None)` clears the key.
@@ -41,7 +43,7 @@ impl EnvOverrides {
 /// endpoint, and a later bare model switch that lands on that provider
 /// applies them again, so `-m x` and `GG_MODEL=x` resolve alike. They never
 /// reach another provider, whoever is active later.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 struct FlatKeys {
     /// The provider these keys were set for.
     owner: String,
@@ -113,7 +115,8 @@ impl FlatKeys {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// The merged configuration. `Debug` ([`debug`]) never prints a key.
+#[derive(Clone, PartialEq, Eq)]
 pub struct Config {
     pub provider: String,
     pub base_url: String,
@@ -160,6 +163,19 @@ pub struct Config {
     /// `~/.gg/config.toml` alone: trust is the user's to give, so a project
     /// file's listing is ignored.
     pub trusted_projects: Vec<std::path::PathBuf>,
+    /// What `bash` and hook child processes inherit of the environment
+    /// (`env_policy`). Read from `~/.gg/config.toml` alone, like
+    /// `trusted_projects`: a project file cannot loosen or tighten it.
+    pub env_policy: crate::secrets::EnvPolicy,
+    /// Variable names `env_policy = "strip"` keeps in child processes
+    /// besides `gg`'s own provider keys. Read from the user file alone.
+    pub env_passthrough: Vec<String>,
+    /// Whether known secrets are replaced in what the model sees and the
+    /// session records (`redact_secrets`, default `true`). User file alone.
+    pub redact_secrets: bool,
+    /// Startup notices the config earned, for stderr: a `keys.toml` group
+    /// or others can read.
+    pub config_warnings: Vec<String>,
     /// The ranked defaults passed over to reach the active one, each with
     /// its reason, as `name (no VARIABLE)` or `name (base_url is set and no
     /// provider is named)`. Empty when the first choice stands. Read it
@@ -216,6 +232,10 @@ impl Default for Config {
             providers,
             disabled_providers: BTreeSet::new(),
             trusted_projects: Vec::new(),
+            env_policy: crate::secrets::EnvPolicy::default(),
+            env_passthrough: Vec::new(),
+            redact_secrets: true,
+            config_warnings: Vec::new(),
             fallback_skipped: Vec::new(),
             base_url_without_provider: false,
             flat: None,
@@ -489,15 +509,30 @@ struct FileConfig {
     providers: BTreeMap<String, providers::FileProviderConfig>,
     /// Read from the user file only; see [`Config::trusted_projects`].
     trusted_projects: Option<Vec<String>>,
+    /// Read from the user file only, all three; see [`Config::env_policy`].
+    env_policy: Option<crate::secrets::EnvPolicy>,
+    env_passthrough: Option<Vec<String>>,
+    redact_secrets: Option<bool>,
 }
 
-/// Read every layer and merge. The pure merging logic lives in [`merge`];
-/// this function only gathers real files and environment.
+/// Read every layer and merge. The pure merging logic lives in
+/// [`merge_with_keys`]; this function only gathers real files, the keys
+/// file's permission warning, and environment.
 pub fn load() -> anyhow::Result<Config> {
+    let home = crate::home::dir();
     let user = read_if_exists(&user_path())?;
     let project = read_if_exists(&Some(std::path::PathBuf::from(".gg/config.toml")))?;
+    let (keys, warning) = crate::secrets::keys::load_user_keys(home.as_deref())?;
     let env: Vec<(String, String)> = std::env::vars().collect();
-    merge(Config::default(), user.as_deref(), project.as_deref(), &env)
+    let mut cfg = merge_with_keys(
+        Config::default(),
+        user.as_deref(),
+        keys.as_deref(),
+        project.as_deref(),
+        &env,
+    )?;
+    cfg.config_warnings.extend(warning);
+    Ok(cfg)
 }
 
 /// `~/.gg/config.toml` — absent when HOME is unset (no home, no user file).
@@ -520,28 +555,46 @@ fn read_if_exists(path: &Option<std::path::PathBuf>) -> anyhow::Result<Option<St
 
 /// Merge precedence, lowest to highest: `defaults` < `user_toml` <
 /// `project_toml` < `env`. Shallow: a layer that sets a key wins whole,
-/// no deep merging. Pure — tests feed strings, never the real HOME.
+/// no deep merging. Pure — tests feed strings, never the real HOME. No
+/// `keys.toml`; [`merge_with_keys`] takes one, and is what [`load`] calls.
+#[cfg(test)]
 pub fn merge(
     defaults: Config,
     user_toml: Option<&str>,
     project_toml: Option<&str>,
     env: &[(String, String)],
 ) -> anyhow::Result<Config> {
+    merge_with_keys(defaults, user_toml, None, project_toml, env)
+}
+
+/// [`merge`] with `~/.gg/keys.toml`, read after both config files and
+/// before the environment: a key fills a provider the files left without
+/// one, so a config file's key wins and a provider's own variable has
+/// nothing left to add. `GG_API_KEY` still overrides the active endpoint.
+pub fn merge_with_keys(
+    defaults: Config,
+    user_toml: Option<&str>,
+    keys_toml: Option<&str>,
+    project_toml: Option<&str>,
+    env: &[(String, String)],
+) -> anyhow::Result<Config> {
     merge_ranked(
         defaults,
         user_toml,
+        keys_toml,
         project_toml,
         env,
         &providers::default_provider_order(),
     )
 }
 
-/// [`merge`] over an explicit ranked default order. The shipped order is data
+/// [`merge_with_keys`] over an explicit ranked default order. The shipped order is data
 /// (`default_provider` in `presets.toml`); tests pass an order of their own so
 /// ranking is not coupled to which presets happen to ship.
 fn merge_ranked(
     defaults: Config,
     user_toml: Option<&str>,
+    keys_toml: Option<&str>,
     project_toml: Option<&str>,
     env: &[(String, String)],
     ranked_order: &[String],
@@ -549,11 +602,16 @@ fn merge_ranked(
     let user = parse_layer(user_toml, "user config (~/.gg/config.toml)")?;
     let project = parse_layer(project_toml, "project config (.gg/config.toml)")?;
     let trusted_projects = trusted_projects(&user.trusted_projects, env)?;
+    let keys = match keys_toml {
+        Some(raw) => crate::secrets::keys::parse_keys(raw)?,
+        None => BTreeMap::new(),
+    };
 
     let mut providers = defaults.providers.clone();
     let mut removed: BTreeSet<String> = BTreeSet::new();
     providers::apply_provider_layer(&mut providers, user.providers, &mut removed)?;
     providers::apply_provider_layer(&mut providers, project.providers, &mut removed)?;
+    crate::secrets::keys::apply_keys(&mut providers, &keys);
     providers::resolve_provider_keys(&mut providers, env);
 
     let pick = |u: &Option<String>, p: &Option<String>| p.clone().or_else(|| u.clone());
@@ -740,6 +798,11 @@ fn merge_ranked(
         providers,
         disabled_providers: removed,
         trusted_projects,
+        // The user's alone: a project file's value is read by nothing.
+        env_policy: user.env_policy.unwrap_or(defaults.env_policy),
+        env_passthrough: user.env_passthrough.unwrap_or(defaults.env_passthrough),
+        redact_secrets: user.redact_secrets.unwrap_or(defaults.redact_secrets),
+        config_warnings: Vec::new(),
         fallback_skipped,
         base_url_without_provider,
         env_overrides,

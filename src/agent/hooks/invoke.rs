@@ -29,7 +29,7 @@ impl Hooks {
         }
         let payload = Payload::new(HookEvent::PreTool, cwd, session_id).with_tool(call);
         for hook in matched {
-            let failure = match run_hook(hook, &payload, cwd, abort).await {
+            let failure = match run_hook(hook, &payload, cwd, abort, &self.env_filter).await {
                 RunOutcome::Done {
                     stdout,
                     stderr,
@@ -93,7 +93,7 @@ impl Hooks {
             .with_tool(call)
             .with_result(result);
         for hook in matched {
-            match run_hook(hook, &payload, cwd, abort).await {
+            match run_hook(hook, &payload, cwd, abort, &self.env_filter).await {
                 RunOutcome::Done { success: true, .. } => {}
                 RunOutcome::Done {
                     stderr,
@@ -131,7 +131,7 @@ impl Hooks {
         let mut payload = Payload::new(HookEvent::RunEnd, cwd, session_id);
         payload.turns = Some(turns);
         for hook in matched {
-            match run_hook(hook, &payload, cwd, abort).await {
+            match run_hook(hook, &payload, cwd, abort, &self.env_filter).await {
                 RunOutcome::Done { success: true, .. } => {}
                 RunOutcome::Done {
                     stderr,

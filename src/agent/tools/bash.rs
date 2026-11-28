@@ -27,6 +27,7 @@ use serde_json::Value;
 
 use super::{BoxFuture, Cancel, Tool, ToolResult, parse_args};
 use crate::nested::{self, ParentEnv, SharedParentEnv};
+use crate::secrets::EnvFilter;
 
 mod hint;
 mod joblog;
@@ -53,6 +54,9 @@ pub struct BashTool {
     /// The run's job log: `$GG_JOB_LOG` on every command, where a
     /// detached job a command starts registers itself for `wait_job`.
     joblog: JobLog,
+    /// What a command inherits of the environment (`env_policy`); the
+    /// no-op filter under `redact`, which removes nothing.
+    env_filter: EnvFilter,
 }
 
 impl BashTool {
@@ -63,7 +67,14 @@ impl BashTool {
             nest,
             jobs: jobs::Jobs::default(),
             joblog: JobLog::create(),
+            env_filter: EnvFilter::none(),
         }
+    }
+
+    /// Spawn every command through `env_filter`, as `env_policy` asks.
+    pub fn with_env_filter(mut self, env_filter: EnvFilter) -> Self {
+        self.env_filter = env_filter;
+        self
     }
 }
 
@@ -117,11 +128,13 @@ pub(crate) async fn run_bash(
     cancel: &Cancel,
     nest: Option<&ParentEnv>,
 ) -> BashOutcome {
-    run_logged(command, cwd, timeout, cap, cancel, nest, None).await
+    run_logged(command, cwd, timeout, cap, cancel, nest, None, None).await
 }
 
 /// [`run_bash`] for the tool's own commands: the command also carries the
-/// run's job log, so a detached job it starts can register in it.
+/// run's job log, so a detached job it starts can register in it, and its
+/// environment is filtered by `env_filter`.
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn run_bash_logged(
     command: &str,
     cwd: &Path,
@@ -130,12 +143,25 @@ pub(crate) async fn run_bash_logged(
     cancel: &Cancel,
     nest: Option<&ParentEnv>,
     job_log: &Path,
+    env_filter: Option<&EnvFilter>,
 ) -> BashOutcome {
-    run_logged(command, cwd, timeout, cap, cancel, nest, Some(job_log)).await
+    run_logged(
+        command,
+        cwd,
+        timeout,
+        cap,
+        cancel,
+        nest,
+        Some(job_log),
+        env_filter,
+    )
+    .await
 }
 
 /// The one spawn path behind both: `job_log` is the run's log when the
-/// command is the bash tool's own, `None` for a caller that has none.
+/// command is the bash tool's own, `None` for a caller that has none, and
+/// `env_filter` is applied to the child's environment when there is one.
+#[allow(clippy::too_many_arguments)]
 async fn run_logged(
     command: &str,
     cwd: &Path,
@@ -144,8 +170,9 @@ async fn run_logged(
     cancel: &Cancel,
     nest: Option<&ParentEnv>,
     job_log: Option<&Path>,
+    env_filter: Option<&EnvFilter>,
 ) -> BashOutcome {
-    let spawned = match spawn(command, cwd, nest, job_log) {
+    let spawned = match spawn(command, cwd, nest, job_log, env_filter) {
         Ok(spawned) => spawned,
         Err(e) => return BashOutcome::Failed(format!("failed to spawn bash: {e}")),
     };
@@ -258,6 +285,7 @@ impl Tool for BashTool {
                         cancel,
                         Some(&nest),
                         Some(self.joblog.path()),
+                        Some(&self.env_filter),
                     )
                     .await
                 {
@@ -275,6 +303,7 @@ impl Tool for BashTool {
                     cancel,
                     Some(&nest),
                     self.joblog.path(),
+                    Some(&self.env_filter),
                 )
                 .await
             };

@@ -21,7 +21,7 @@ The providers `gg` starts on, in the order it tries them, are data: `default_pro
 
 - every `GG_*` variable in the source and every provider key variable appears in [Configuration](guide/configuration.md);
 - every hook event, every JSON-stream event type and every TUI key action must be named in its page. The tests use exhaustive `match` statements, so adding an enum variant is a compile error until it is covered;
-- every ` ```toml ` example tagged `# ~/.gg/config.toml` or `# ~/.gg/hooks.toml` is parsed and validated by the real loaders;
+- every ` ```toml ` example tagged `# ~/.gg/config.toml`, `# ~/.gg/hooks.toml` or `# ~/.gg/keys.toml` is parsed and validated by the real loaders;
 - every page is listed in `SUMMARY.md` and every relative link resolves;
 - `Cargo.toml` and the README point at the published guide.
 

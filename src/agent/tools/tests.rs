@@ -244,3 +244,46 @@ async fn grep_rejects_unknown_flags_with_valid_parameter_list() {
     assert!(res.output.contains("case_insensitive"), "{}", res.output);
     assert!(res.output.contains("context"), "{}", res.output);
 }
+
+/// The registry's redactor reaches every executed tool result on both
+/// dispatch paths, and leaves the duration alone.
+#[tokio::test]
+async fn both_dispatch_paths_redact_tool_output() {
+    use crate::secrets::test_redactor;
+    let secret = "ghp_abcdefghijklmnop";
+    let mut registry = Registry::new().with_redactor(Arc::new(test_redactor(
+        &std::env::temp_dir(),
+        &[("GITHUB_TOKEN", secret)],
+    )));
+    registry.register(Box::new(Echo));
+    let calls = [
+        call(
+            "echo",
+            serde_json::json!({"text": format!("token {secret}")}),
+        ),
+        call("echo", serde_json::json!({"text": "no secret here"})),
+    ];
+
+    let seq = registry.dispatch_timed(&calls[0], &Cancel::none()).await;
+    assert_eq!(seq.result.output, "token [redacted:GITHUB_TOKEN]");
+    assert!(seq.elapsed.is_some());
+
+    let par = registry
+        .dispatch_parallel_timed(&calls, &Cancel::none())
+        .await;
+    assert_eq!(
+        par.iter()
+            .map(|t| t.result.output.as_str())
+            .collect::<Vec<_>>(),
+        ["token [redacted:GITHUB_TOKEN]", "no secret here"]
+    );
+    assert!(par.iter().all(|t| t.elapsed.is_some()));
+
+    // A registry without the run's redactor lets the secret through.
+    let mut plain = Registry::new();
+    plain.register(Box::new(Echo));
+    assert_eq!(
+        plain.dispatch(&calls[0], &Cancel::none()).await.output,
+        format!("token {secret}")
+    );
+}

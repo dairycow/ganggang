@@ -11,6 +11,7 @@ use std::time::Duration;
 use super::ParentEnv;
 use super::output::{Capture, SharedCapture};
 use crate::agent::tools::Cancel;
+use crate::secrets::EnvFilter;
 
 /// Why [`settle`] stopped a command that did not finish on its own.
 pub(super) enum Stop {
@@ -63,11 +64,14 @@ pub(super) struct Spawned {
 /// the command may start; `None` leaves the command's environment alone.
 /// `job_log` is the run's job log, set as `GG_JOB_LOG` on the command so a
 /// detached job it starts can register itself; `None` leaves it unset.
+/// `env_filter` is applied to the child's environment first, so nothing
+/// the nest or the log adds is removed.
 pub(super) fn spawn(
     command: &str,
     cwd: &Path,
     nest: Option<&ParentEnv>,
     job_log: Option<&Path>,
+    env_filter: Option<&EnvFilter>,
 ) -> std::io::Result<Spawned> {
     // `exec 2>&1` merges the streams inside the shell, so ordering is the
     // real arrival order and no pipe plumbing is needed to interleave.
@@ -85,6 +89,9 @@ pub(super) fn spawn(
         // (it is the leader).
         .process_group(0)
         .kill_on_drop(true);
+    if let Some(filter) = env_filter {
+        filter.apply(&mut spawning);
+    }
     if let Some(nest) = nest {
         super::apply_env(&mut spawning, nest.exports());
     }

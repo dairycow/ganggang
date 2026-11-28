@@ -16,6 +16,7 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 use crate::llm::client::LlmClient;
+use crate::secrets::Redactor;
 
 /// One conversation under run: the model endpoint, the growing entry log,
 /// the tool surface, and the flag an interface sets to stop between tool
@@ -80,6 +81,9 @@ pub struct Agent {
     /// The nest the run's `bash` tool hands its commands, when the boot
     /// built one; `None` when tools were assembled without one.
     pub(super) nest: Option<crate::nested::SharedParentEnv>,
+    /// Replaces known secrets in what the run records: the prompt and
+    /// recorded errors here, every tool result through the registry.
+    pub(super) redactor: Arc<Redactor>,
 }
 
 impl Agent {
@@ -129,7 +133,15 @@ impl Agent {
             session_id: uuid::Uuid::new_v4().hyphenated().to_string(),
             hooks,
             nest: None,
+            redactor: Arc::new(Redactor::empty()),
         }
+    }
+
+    /// Redact the prompt and recorded errors with `redactor`. The registry
+    /// holds its own copy for tool results.
+    pub fn with_redactor(mut self, redactor: Arc<Redactor>) -> Self {
+        self.redactor = redactor;
+        self
     }
 
     pub fn with_replay_reasoning(mut self, replay: session::ReplayReasoning) -> Self {

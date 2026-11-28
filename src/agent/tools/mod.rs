@@ -16,6 +16,7 @@ use serde_json::Value;
 
 use super::session::ToolCall;
 use crate::nested::SharedParentEnv;
+use crate::secrets::{EnvFilter, Redactor};
 
 // bash is pub(crate): the TUI's `!` shell shares its bounded runner.
 pub(crate) mod bash;
@@ -117,32 +118,44 @@ pub trait Tool: Send + Sync {
     }
 }
 
-/// Ordered tool set. Order of registration is the order of advertisement.
+/// Ordered tool set, with the redactor every result passes through. Order
+/// of registration is the order of advertisement.
 #[derive(Default)]
-pub struct Registry(Vec<Arc<dyn Tool>>);
+pub struct Registry {
+    tools: Vec<Arc<dyn Tool>>,
+    /// Replaces known secrets in every tool result before the loop records
+    /// it. The empty redactor unless a boot installs the run's.
+    redactor: Arc<Redactor>,
+}
 
 impl Registry {
     pub fn new() -> Self {
-        Self(Vec::new())
+        Self::default()
+    }
+
+    /// Redact tool results with `redactor`.
+    pub fn with_redactor(mut self, redactor: Arc<Redactor>) -> Self {
+        self.redactor = redactor;
+        self
     }
 
     pub fn register(&mut self, tool: Box<dyn Tool>) {
-        self.0.push(Arc::from(tool));
+        self.tools.push(Arc::from(tool));
     }
 
     /// Drop tools the allowlist does not name. The caller (CLI/config,
     /// spec §10) validates names beforehand — unknown names never reach
     /// this quietly shrinking the registry.
     pub fn retain(&mut self, mut keep: impl FnMut(&Arc<dyn Tool>) -> bool) {
-        self.0.retain(|t| keep(t));
+        self.tools.retain(|t| keep(t));
     }
 
     pub fn tools(&self) -> &[Arc<dyn Tool>] {
-        &self.0
+        &self.tools
     }
 
     pub fn is_read_only(&self, name: &str) -> bool {
-        self.0
+        self.tools
             .iter()
             .find(|t| t.name() == name)
             .is_some_and(|t| t.is_read_only())
@@ -151,7 +164,7 @@ impl Registry {
     /// `/jobs`: every tool's report, joined in advertisement order; `None`
     /// when no tool holds a job.
     pub fn jobs_report(&self) -> Option<String> {
-        self.0
+        self.tools
             .iter()
             .filter_map(|t| t.jobs_report())
             .reduce(|joined, report| format!("{joined}\n{report}"))
@@ -159,7 +172,7 @@ impl Registry {
 
     /// The request `tools` array: OpenAI function declarations.
     pub fn declarations(&self) -> Vec<Value> {
-        self.0
+        self.tools
             .iter()
             .map(|t| {
                 serde_json::json!({
@@ -235,19 +248,60 @@ pub(crate) const NAMES: &[&str] = &[
     "read", "bash", "edit", "write", "grep", "find", "ls", "outline",
 ];
 
+/// What `write` and `edit` say about a redaction placeholder in text they
+/// were asked to put in a file: it stands in for a secret, and is not the
+/// value. `where_` names the text, as `its content` or `edit 2's new_text`.
+pub(crate) fn placeholder_refusal(
+    verb: &str,
+    target: &str,
+    where_: &str,
+    placeholder: &str,
+) -> String {
+    format!(
+        "refusing to {verb} {target}: {where_} holds the redaction placeholder {placeholder}, which \
+         stands in for a secret and is not the value itself. Use bash, which reads the secret from \
+         where it is kept"
+    )
+}
+
 /// The default tool set, anchored at the session cwd. The `--tools` flag and
 /// config allowlist filter this registry (M2.11). The `bash` tool carries
 /// `nest`, the lineage of a nested run it may start, into every command.
+/// Without secret hygiene, so tests and the generated reference build
+/// from it; a boot installs that with [`default_registry_with_secrets`].
+#[cfg(test)]
 pub fn default_registry(cwd: PathBuf, bash_timeout_secs: u64, nest: SharedParentEnv) -> Registry {
-    let mut registry = Registry::new();
-    registry.register(Box::new(read::ReadTool::new(cwd.clone())));
-    registry.register(Box::new(bash::BashTool::new(
-        cwd.clone(),
+    default_registry_with_secrets(
+        cwd,
         bash_timeout_secs,
         nest,
-    )));
-    registry.register(Box::new(edit::EditTool::new(cwd.clone())));
-    registry.register(Box::new(write::WriteTool::new(cwd.clone())));
+        Arc::new(Redactor::empty()),
+        EnvFilter::none(),
+    )
+}
+
+/// [`default_registry`] with the run's secret hygiene wired in: every
+/// result passes through `redactor`; `write` and `edit` refuse a
+/// placeholder it has produced; and `bash` spawns each command through
+/// `env_filter`.
+pub fn default_registry_with_secrets(
+    cwd: PathBuf,
+    bash_timeout_secs: u64,
+    nest: SharedParentEnv,
+    redactor: Arc<Redactor>,
+    env_filter: EnvFilter,
+) -> Registry {
+    let mut registry = Registry::new().with_redactor(Arc::clone(&redactor));
+    registry.register(Box::new(read::ReadTool::new(cwd.clone())));
+    registry.register(Box::new(
+        bash::BashTool::new(cwd.clone(), bash_timeout_secs, nest).with_env_filter(env_filter),
+    ));
+    registry.register(Box::new(
+        edit::EditTool::new(cwd.clone()).with_redactor(Arc::clone(&redactor)),
+    ));
+    registry.register(Box::new(
+        write::WriteTool::new(cwd.clone()).with_redactor(Arc::clone(&redactor)),
+    ));
     registry.register(Box::new(grep::GrepTool::new(cwd.clone())));
     registry.register(Box::new(find::FindTool::new(cwd.clone())));
     registry.register(Box::new(ls::LsTool::new(cwd.clone())));

@@ -12,6 +12,8 @@ Highest wins:
 
 Merging is shallow: a higher-precedence key replaces the lower value completely. Invalid values from any source cause a startup error. Unknown keys in config files are ignored.
 
+Three settings are read from `~/.gg/config.toml` alone and ignored in a project file: `trusted_projects`, because trust is yours to give, and `redact_secrets`, `env_policy` and `env_passthrough`, because a cloned repository must not be able to switch off or loosen secret hygiene. See [Security model](security.md#secret-hygiene).
+
 ## Config file
 
 ```toml
@@ -32,7 +34,7 @@ model = "deepseek-flash"
 # api_key = "…"  # or export DEEPSEEK_API_KEY
 ```
 
-Top-level keys: `provider`, `model`, `base_url`, `api`, `auth`, `max_tokens`, `api_key`, `context_window`, `replay_reasoning`, `reasoning_effort`, `reasoning_budget_tokens`, `compact_threshold_tokens`, `max_turns`, `max_seconds`, `bash_timeout_secs`, `nested_bash_timeout_secs`, `max_retries`, `request_timeout_secs`, `tools`. The flat provider-level keys only apply when they belong to the active provider; `max_retries` and `request_timeout_secs` are top-level only.
+Top-level keys: `provider`, `model`, `base_url`, `api`, `auth`, `max_tokens`, `api_key`, `context_window`, `replay_reasoning`, `reasoning_effort`, `reasoning_budget_tokens`, `compact_threshold_tokens`, `max_turns`, `max_seconds`, `bash_timeout_secs`, `nested_bash_timeout_secs`, `max_retries`, `request_timeout_secs`, `tools`, `redact_secrets`, `env_policy`, `env_passthrough`. The flat provider-level keys only apply when they belong to the active provider; `max_retries` and `request_timeout_secs` are top-level only.
 
 - `api` is `"open-ai-completions"` (default) or `"anthropic-messages"` (note the spelling: the `openai-completions` shown by `--list-models` is display text, not the config value).
 - `auth` is `"auto"` (Bearer for OpenAI, `x-api-key` for Anthropic), `"bearer"`, or `"x-api-key"`.
@@ -46,7 +48,24 @@ Top-level keys: `provider`, `model`, `base_url`, `api`, `auth`, `max_tokens`, `a
 - `request_timeout_secs` sets the total timeout in seconds for a complete LLM request and response stream (minimum `1`). Responses exceeding this limit are cut off and partial text is kept (see [Output modes and export](modes.md#print-mode)).
 - `tools` is the allowlist of tools offered to the model (also `--tools read,grep`). Unknown names are an error. See [Tools](tools.md).
 - `trusted_projects` lists the directories whose project hooks files (`.gg/hooks.toml`) may load; read from `~/.gg/config.toml` only, each entry an absolute path or starting with `~/`. See [Project hooks](hooks.md#project-hooks).
+- `redact_secrets` (default `true`) replaces the secrets `gg` knows about in every tool result, in the prompt and in the error that ends a run: your provider keys, secret-shaped environment variables, the password of a connection-string URL, the project's `.env` and `.env.local`, `~/.aws/credentials`, and PEM private key blocks. Read from `~/.gg/config.toml` only. See [Secret hygiene](security.md#secret-hygiene).
+- `env_policy` is `"redact"` (default: `bash` commands and hooks inherit the environment unchanged, and their output is redacted) or `"strip"` (secret-shaped variables are removed from every `bash` command, background job and hook, apart from `gg`'s own provider key variables and `env_passthrough`). Read from `~/.gg/config.toml` only.
+- `env_passthrough` lists variable names `env_policy = "strip"` keeps in child processes, for a tool that needs one its name marks as a secret (`GOOGLE_APPLICATION_CREDENTIALS` names a file). Read from `~/.gg/config.toml` only.
 - `context_window` should match the server's real window: compaction and the footer's context percentage use it. When unset on a loopback URL, `gg` probes `/health` at startup for `max_context` (and `kv_resident` when `compact_threshold_tokens` is unset), adopting the model the server reports, and falls back to `/v1/models` when needed. `-m`, `GG_MODEL` and an explicit config model override the adopted one. See [Sessions and compaction](sessions-compaction.md).
+
+## Provider keys file
+
+`~/.gg/keys.toml` keeps provider keys out of `config.toml`, so that file can be shared or committed without them. A flat table, one string per provider:
+
+```toml
+# ~/.gg/keys.toml
+glm-coding-plan = "sk-..."
+deepseek = "sk-..."
+```
+
+Names are provider names, canonicalised as everywhere else (`zai-coding-plan` is `glm-coding-plan`). A key fills a provider neither `config.toml` file gave one: a key in `config.toml` wins over it, and once it has filled a provider, that provider's own variable (`DEEPSEEK_API_KEY`) has nothing left to add. `GG_API_KEY` still overrides the active endpoint's key. A key for an unknown provider is ignored. A value that is not a string, or invalid TOML, is a startup error naming the file.
+
+Create the file as mode `0600` (`install -m 600 /dev/null ~/.gg/keys.toml`). One that group or others can read is still used, with a warning on stderr asking you to run `chmod 600 ~/.gg/keys.toml`.
 
 ## Providers
 
@@ -157,6 +176,7 @@ The `bash` tool sets `GG_NEST_DEPTH` and the five variables after it in every co
 | Path | Purpose |
 |---|---|
 | `~/.gg/config.toml`, `.gg/config.toml` | Configuration |
+| `~/.gg/keys.toml` | [Provider keys file](#provider-keys-file); mode `0600` recommended |
 | `~/.gg/hooks.toml`, `.gg/hooks.toml` | [Hooks](hooks.md); a project file loads only in a trusted project |
 | `~/.gg/AGENTS.md`, `AGENTS.md` | [Context files](context-and-skills.md#agentsmd) |
 | `~/.agents/skills/`, `.agents/skills/` | [Skills](context-and-skills.md#skills) |

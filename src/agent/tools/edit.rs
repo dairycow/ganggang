@@ -4,17 +4,21 @@
 //! or ambiguity leaves the file untouched. The model reads the error and
 //! retries with better anchors — that loop is the whole tool. An edit that
 //! sets `replace_all: true` opts out of the uniqueness requirement and
-//! rewrites every non-overlapping occurrence.
+//! rewrites every non-overlapping occurrence. A `new_text` holding a
+//! redaction placeholder is refused for the same reason: the file would
+//! hold `[redacted:NAME]` where the secret belongs.
 
 mod diagnostics;
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use serde::Deserialize;
 use serde_json::Value;
 
 use super::{BoxFuture, Cancel, Tool, ToolResult, display_relative, parse_args};
+use crate::secrets::Redactor;
 use diagnostics::{
     ambiguous_error, excerpt, first_difference, format_hunk, format_multi_occurrence_hunk,
     format_nearest_context, line_number_at, nearest_match,
@@ -26,11 +30,23 @@ const MAX_BYTES: usize = 512 * 1024;
 
 pub struct EditTool {
     cwd: PathBuf,
+    /// Knows which placeholders this session has produced, so a `new_text`
+    /// holding one is refused before the file is read.
+    redactor: Arc<Redactor>,
 }
 
 impl EditTool {
     pub fn new(cwd: PathBuf) -> Self {
-        Self { cwd }
+        Self {
+            cwd,
+            redactor: Arc::new(Redactor::empty()),
+        }
+    }
+
+    /// Refuse a `new_text` holding a placeholder `redactor` has produced.
+    pub fn with_redactor(mut self, redactor: Arc<Redactor>) -> Self {
+        self.redactor = redactor;
+        self
     }
 }
 
@@ -50,9 +66,24 @@ struct EditItem {
     replace_all: bool,
 }
 
-fn edit(cwd: &Path, path: &PathBuf, edits: &[EditItem]) -> ToolResult {
+fn edit(cwd: &Path, path: &PathBuf, edits: &[EditItem], redactor: &Redactor) -> ToolResult {
     if edits.is_empty() {
         return ToolResult::err("edits must not be empty".to_string());
+    }
+    // Before the file is read: a placeholder in any new text means the
+    // model is copying redacted text, not the secret, and the file stays
+    // as it is.
+    if let Some((index, placeholder)) = edits.iter().enumerate().find_map(|(i, item)| {
+        redactor
+            .emitted_placeholder_in(&item.new_text)
+            .map(|placeholder| (i, placeholder))
+    }) {
+        return ToolResult::err(super::placeholder_refusal(
+            "edit",
+            &display_relative(cwd, path),
+            &format!("edit {}'s new_text", index + 1),
+            &placeholder,
+        ));
     }
     // Bounded read (take caps the read itself — /dev/zero never EOFs).
     // Refuse above the cap rather than editing a truncated view: writing it
@@ -192,7 +223,8 @@ replace_all: true, and any miss or ambiguity writes nothing."
             let full_path = super::resolve_path(&self.cwd, &args.path);
             let cwd = self.cwd.clone();
             let edits = args.edits;
-            tokio::task::spawn_blocking(move || edit(&cwd, &full_path, &edits))
+            let redactor = Arc::clone(&self.redactor);
+            tokio::task::spawn_blocking(move || edit(&cwd, &full_path, &edits, &redactor))
                 .await
                 .unwrap_or_else(|e| ToolResult::err(format!("edit task failed: {e}")))
         })

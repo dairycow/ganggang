@@ -124,6 +124,9 @@ impl Agent {
         // Set when a batch reports trigger-true/NothingToDo, so the
         // "past the line, no cut point" warning fires once, not per batch.
         let mut noop_compaction_warned = false;
+        // A prompt may carry a secret the user pasted in an error message:
+        // the session and the provider see the placeholder.
+        let input = self.redactor.redact(&input);
         self.push_message(Role::User, Some(input))?;
         // One session id for every hook payload this run emits; `None` is
         // `--no-session` (§22).

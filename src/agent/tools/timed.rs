@@ -54,7 +54,7 @@ impl Registry {
         if let Some(detail) = &call.args_error {
             return TimedResult::err(format!("arguments were not valid JSON: {detail}"));
         }
-        let Some(tool) = self.0.iter().find(|t| t.name() == call.name) else {
+        let Some(tool) = self.tools.iter().find(|t| t.name() == call.name) else {
             return TimedResult::err(format!("unknown tool: {}", call.name));
         };
         if cancel.is_cancelled() {
@@ -69,10 +69,19 @@ impl Registry {
             };
         }
         let started = Instant::now();
-        let result = tool.execute(&call.args, cancel).await;
+        let result = self.redacted(tool.execute(&call.args, cancel).await);
         TimedResult {
             result,
             elapsed: Some(started.elapsed()),
+        }
+    }
+
+    /// A tool result with every known secret in its output replaced by its
+    /// placeholder. Error results are redacted too: the model reads them.
+    fn redacted(&self, result: ToolResult) -> ToolResult {
+        ToolResult {
+            output: self.redactor.redact(&result.output),
+            is_error: result.is_error,
         }
     }
 
@@ -95,7 +104,7 @@ impl Registry {
                 set.spawn(async move { (idx, TimedResult::err(msg)) });
                 continue;
             }
-            let Some(tool) = self.0.iter().find(|t| t.name() == call.name).cloned() else {
+            let Some(tool) = self.tools.iter().find(|t| t.name() == call.name).cloned() else {
                 let msg = format!("unknown tool: {}", call.name);
                 set.spawn(async move { (idx, TimedResult::err(msg)) });
                 continue;
@@ -104,6 +113,7 @@ impl Registry {
             let sem = sem.clone();
             let cancel = cancel.clone();
             let rejection = unknown_args(tool.as_ref(), call);
+            let redactor = Arc::clone(&self.redactor);
             set.spawn(async move {
                 let _permit = sem.acquire_owned().await;
                 if cancel.is_cancelled() {
@@ -120,10 +130,14 @@ impl Registry {
                 }
                 let started = Instant::now();
                 let res = tool.execute(&args, &cancel).await;
+                let output = redactor.redact(&res.output);
                 (
                     idx,
                     TimedResult {
-                        result: res,
+                        result: ToolResult {
+                            output,
+                            is_error: res.is_error,
+                        },
                         elapsed: Some(started.elapsed()),
                     },
                 )

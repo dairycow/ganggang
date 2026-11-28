@@ -101,7 +101,7 @@ fn toml_blocks(text: &str) -> Vec<String> {
 fn documented_toml_examples_parse_and_validate() {
     let mut files = markdown_files(&root().join("docs/src"));
     files.push(root().join("README.md"));
-    let (mut hooks, mut configs) = (0, 0);
+    let (mut hooks, mut configs, mut keys) = (0, 0, 0);
     for file in files {
         let text = std::fs::read_to_string(&file).expect("readable page");
         for block in toml_blocks(&text) {
@@ -131,11 +131,20 @@ fn documented_toml_examples_parse_and_validate() {
                     );
                 }
                 configs += 1;
+            } else if first.trim() == "# ~/.gg/keys.toml" {
+                if let Err(e) = crate::secrets::keys::parse_keys(&block) {
+                    panic!(
+                        "keys example in {} is invalid: {e:#}\n{block}",
+                        file.display()
+                    );
+                }
+                keys += 1;
             }
         }
     }
     assert!(hooks >= 1, "no hooks.toml example was validated");
     assert!(configs >= 1, "no config.toml example was validated");
+    assert!(keys >= 1, "no keys.toml example was validated");
 }
 
 fn rust_sources(dir: &Path, out: &mut Vec<std::path::PathBuf>) {

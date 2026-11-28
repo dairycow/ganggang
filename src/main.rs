@@ -13,6 +13,7 @@ mod json_mode;
 mod llm;
 mod nested;
 mod printers;
+mod secrets;
 mod tool_args;
 mod tui;
 
@@ -26,9 +27,10 @@ use anyhow::{Context, bail};
 use clap::Parser;
 
 use crate::agent::Agent;
-use crate::agent::tools::default_registry;
+use crate::agent::tools::default_registry_with_secrets;
 use crate::llm::client::LlmClient;
 use crate::printers::Printer;
+use crate::secrets::{EnvFilter, Redactor, process_env};
 
 #[derive(Parser)]
 #[command(name = "gg", version, about = "A small Rust agentic harness")]
@@ -176,6 +178,7 @@ async fn main() -> anyhow::Result<()> {
             p.context_window = active.context_window;
         }
         let discovered = llm::discovery::discover_local_providers(&cfg.providers).await;
+        report_config_warnings(&cfg);
         for row in config::providers::catalog_with_discovered(&cfg.providers, &discovered) {
             let mark = if row.provider == active.provider && row.model == active.model {
                 "*"
@@ -304,6 +307,7 @@ async fn main() -> anyhow::Result<()> {
         // project files. Loaded once here for the first boot; the factory
         // reads them again for the directory each later session runs in.
         let (hooks, hook_warnings) = agent::hooks::load(&cwd, &cfg.trusted_projects, cli.no_hooks)?;
+        report_config_warnings(&cfg);
         for warning in &hook_warnings {
             eprintln!("warning: {warning}");
         }
@@ -522,6 +526,14 @@ fn report_fallback(cfg: &config::Config, endpoint: &config::Endpoint) {
     }
 }
 
+/// The notices the config earned, on stderr and before the TUI owns the
+/// screen: a `~/.gg/keys.toml` group or others can read.
+fn report_config_warnings(cfg: &config::Config) {
+    for warning in &cfg.config_warnings {
+        eprintln!("warning: {warning}");
+    }
+}
+
 /// Build the Agent print mode runs (every mode persists by default, §13;
 /// -c/--resume replay an existing file). A nested boot clamps to the run
 /// that started it, whatever its flags ask for.
@@ -573,6 +585,7 @@ async fn open_agent(
         None => cli.no_hooks,
     };
     let (hooks, hook_warnings) = agent::hooks::load(&cwd, &cfg.trusted_projects, no_hooks)?;
+    report_config_warnings(&cfg);
     for warning in &hook_warnings {
         eprintln!("warning: {warning}");
     }
@@ -746,8 +759,22 @@ fn build_agent(
         hooks_off: hooks.disabled(),
     }
     .shared();
-    let mut registry =
-        default_registry(cwd.to_path_buf(), cfg.bash_timeout_secs, Arc::clone(&nest));
+    // Secret hygiene: the secrets this run can see around it, and what a
+    // child process may inherit of the environment.
+    let redactor = Arc::new(Redactor::from_config(
+        cfg,
+        cwd,
+        &process_env(),
+        crate::home::dir().as_deref(),
+    ));
+    let env_filter = EnvFilter::from_config(cfg);
+    let mut registry = default_registry_with_secrets(
+        cwd.to_path_buf(),
+        cfg.bash_timeout_secs,
+        Arc::clone(&nest),
+        Arc::clone(&redactor),
+        env_filter.clone(),
+    );
     registry.retain(|t| allowlist.iter().any(|n| n == t.name()));
 
     Ok(Agent::new(
@@ -762,14 +789,15 @@ fn build_agent(
         // the loop's scripted tests drive the non-streaming path.
         true,
         endpoint.context_window,
-        hooks.clone(),
+        hooks.clone().with_env_filter(env_filter),
     )
     .with_replay_reasoning(endpoint.replay_reasoning)
     .with_compact_threshold(endpoint.compact_threshold_tokens)
     .with_max_turns(cfg.max_turns)
     .with_max_seconds(cfg.max_seconds)
     .with_model_label(endpoint.label())
-    .with_parent_env(nest))
+    .with_parent_env(nest)
+    .with_redactor(Arc::clone(&redactor)))
 }
 
 /// Resolve a session pick into (store, entries-to-replay, path). New:

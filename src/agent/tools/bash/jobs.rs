@@ -26,6 +26,7 @@ use super::process::{Spawned, drain_and_wait, kill_group, spawn, stop_requested}
 use super::{BashOutcome, Cancel, done_result, with_partial};
 use crate::agent::tools::ToolResult;
 use crate::nested::ParentEnv;
+use crate::secrets::EnvFilter;
 
 /// What a call with `wait_for`, `wait_job` or `stop` and a `command` is told.
 pub(super) const JOB_TAKES_NO_COMMAND: &str =
@@ -85,6 +86,7 @@ impl Jobs {
     /// Run `command` as a job: wait for it up to `timeout`, as for any
     /// command, and keep it when the deadline passes. A stop request inside
     /// that first wait kills it as it would any command.
+    #[allow(clippy::too_many_arguments)]
     pub(super) async fn start(
         &self,
         command: &str,
@@ -93,8 +95,9 @@ impl Jobs {
         cancel: &Cancel,
         nest: Option<&ParentEnv>,
         job_log: Option<&Path>,
+        env_filter: Option<&EnvFilter>,
     ) -> Start {
-        let spawned = match spawn(command, cwd, nest, job_log) {
+        let spawned = match spawn(command, cwd, nest, job_log, env_filter) {
             Ok(spawned) => spawned,
             Err(e) => {
                 return Start::Settled(BashOutcome::Failed(format!("failed to spawn bash: {e}")));

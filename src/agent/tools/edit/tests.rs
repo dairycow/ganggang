@@ -1,8 +1,9 @@
 //! Tests for [`super`]: atomic multi-edit, near-match line-numbered errors,
-//! ambiguous line numbers, `replace_all`, compact hunk confirmation, and the
-//! 512 KiB cap.
+//! ambiguous line numbers, `replace_all`, compact hunk confirmation, the
+//! 512 KiB cap, and the redaction placeholder guard.
 
 use super::*;
+use std::sync::Arc;
 
 async fn edit_file(dir: &std::path::Path, args: Value) -> ToolResult {
     EditTool::new(dir.to_path_buf())
@@ -328,4 +329,54 @@ async fn unknown_field_inside_edit_item_is_rejected() {
     assert!(r.is_error);
     assert!(r.output.contains("invalid arguments"), "{}", r.output);
     assert_eq!(written(&f), "a\n");
+}
+
+/// A `new_text` holding a placeholder the run produced is refused for the
+/// whole call, before the file is read: the placeholder stands for a
+/// secret, not the value, and the file stays as it is.
+#[tokio::test]
+async fn refuses_a_new_text_holding_a_placeholder_and_leaves_the_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let f = dir.path().join("f.txt");
+    std::fs::write(&f, "token = old\n").unwrap();
+    let secret = "ghp_abcdefghijklmnop";
+    let redactor = Arc::new(crate::secrets::test_redactor(
+        dir.path(),
+        &[("GITHUB_TOKEN", secret)],
+    ));
+    let placeholder = redactor.redact(secret);
+    let tool = EditTool::new(dir.path().to_path_buf()).with_redactor(Arc::clone(&redactor));
+
+    let r = tool
+        .execute(
+            &serde_json::json!({"path": "f.txt", "edits": [
+                {"old_text": "old", "new_text": "fine"},
+                {"old_text": "token", "new_text": format!("token = {placeholder}")}
+            ]}),
+            &Cancel::none(),
+        )
+        .await;
+    assert!(r.is_error);
+    assert!(
+        r.output.starts_with(
+            "refusing to edit f.txt: edit 2's new_text holds the redaction placeholder \
+             [redacted:GITHUB_TOKEN]"
+        ),
+        "{}",
+        r.output
+    );
+    assert!(r.output.contains("Use bash"), "{}", r.output);
+    assert_eq!(written(&f), "token = old\n");
+
+    // The first edit on its own goes through: the guard is per text.
+    let r = tool
+        .execute(
+            &serde_json::json!({"path": "f.txt", "edits": [
+                {"old_text": "old", "new_text": "fine"}
+            ]}),
+            &Cancel::none(),
+        )
+        .await;
+    assert!(!r.is_error, "{}", r.output);
+    assert_eq!(written(&f), "token = fine\n");
 }

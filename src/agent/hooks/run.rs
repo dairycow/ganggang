@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use super::payload::Payload;
 use super::{Hook, cap_text, tail_text};
+use crate::secrets::EnvFilter;
 
 const STDOUT_CAP: usize = 64 * 1024;
 const STDERR_CAP: usize = 8 * 1024;
@@ -58,11 +59,15 @@ pub(super) enum RunOutcome {
     Interrupted,
 }
 
+/// Run one hook: JSON on stdin, bounded streams, and the same
+/// timeout/abort process-group discipline as the bash tool. `env_filter`
+/// decides what the process inherits of the environment.
 pub(super) async fn run_hook(
     hook: &Hook,
     payload: &Payload,
     cwd: &Path,
     abort: &AtomicBool,
+    env_filter: &EnvFilter,
 ) -> RunOutcome {
     let payload = match serde_json::to_vec(payload) {
         Ok(bytes) => bytes,
@@ -72,7 +77,8 @@ pub(super) async fn run_hook(
             };
         }
     };
-    let mut child = match tokio::process::Command::new("bash")
+    let mut command = tokio::process::Command::new("bash");
+    command
         .arg("-c")
         .arg(&hook.command)
         .current_dir(cwd)
@@ -82,9 +88,9 @@ pub(super) async fn run_hook(
         // Same discipline as the bash tool: the timeout and abort kill the
         // whole tree, not just the shell (spec §10, §22).
         .process_group(0)
-        .kill_on_drop(true)
-        .spawn()
-    {
+        .kill_on_drop(true);
+    env_filter.apply(&mut command);
+    let mut child = match command.spawn() {
         Ok(child) => child,
         Err(e) => {
             return RunOutcome::Failed {

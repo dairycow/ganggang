@@ -1051,6 +1051,56 @@ fn alive(pid: &str) -> bool {
         .unwrap_or(false)
 }
 
+/// `env_policy = "strip"` reaches every hook process: a secret-shaped
+/// variable is gone from its environment and every other one stays. A set
+/// built without the filter leaves the environment as it found it.
+#[tokio::test]
+async fn a_strip_filter_removes_secret_shaped_variables_from_a_hook() {
+    use std::collections::BTreeSet;
+
+    use crate::config::Config;
+    use crate::secrets::{EnvFilter, EnvPolicy};
+
+    let dir = tempfile::tempdir().unwrap();
+    let seen = dir.path().join("seen.env");
+    let names = || {
+        std::fs::read_to_string(&seen)
+            .unwrap()
+            .lines()
+            .filter_map(|line| line.split_once('='))
+            .map(|(name, _)| name.to_string())
+            .collect::<BTreeSet<_>>()
+    };
+    let before: BTreeSet<String> = std::env::vars().map(|(name, _)| name).collect();
+    let mut cfg = Config::default();
+    cfg.env_policy = EnvPolicy::Strip;
+    let filter = EnvFilter::from_config(&cfg);
+    let hooks = |filter: Option<EnvFilter>| {
+        let set = Hooks::new(vec![hook(HookEvent::RunEnd, None, "env > seen.env")]);
+        match filter {
+            Some(filter) => set.with_env_filter(filter),
+            None => set,
+        }
+    };
+
+    let warnings = hooks(None).run_end(1, None, dir.path(), &abort()).await;
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert_eq!(names(), before);
+
+    let warnings = hooks(Some(filter.clone()))
+        .run_end(1, None, dir.path(), &abort())
+        .await;
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let after = names();
+    for name in &before {
+        assert_eq!(after.contains(name), !filter.should_strip(name), "{name}");
+    }
+    assert_eq!(
+        after.len(),
+        before.iter().filter(|n| !filter.should_strip(n)).count()
+    );
+}
+
 #[test]
 fn caps_cut_at_char_boundaries() {
     let text = "ééé";

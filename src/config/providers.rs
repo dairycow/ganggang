@@ -40,7 +40,7 @@ impl ModelSpec {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct ProviderConfig {
     pub name: String,
     pub base_url: String,
@@ -122,7 +122,7 @@ impl ProviderConfig {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Endpoint {
     pub provider: String,
     pub model: String,

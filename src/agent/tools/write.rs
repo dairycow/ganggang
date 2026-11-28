@@ -2,22 +2,38 @@
 //!
 //! The cwd restriction is a guardrail, not a sandbox (spec §10: the bash
 //! tool is the documented trust boundary) — `force` overrides it for the
-//! occasional legitimate write elsewhere.
+//! occasional legitimate write elsewhere. A redaction placeholder in the
+//! content is refused: the file would hold `[redacted:NAME]` where the
+//! secret belongs.
 
 use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
 
 use serde::Deserialize;
 use serde_json::Value;
 
 use super::{BoxFuture, Cancel, Tool, ToolResult, display_relative, parse_args};
+use crate::secrets::Redactor;
 
 pub struct WriteTool {
     cwd: PathBuf,
+    /// Knows which placeholders this session has produced, so a content
+    /// holding one is refused before anything is written.
+    redactor: Arc<Redactor>,
 }
 
 impl WriteTool {
     pub fn new(cwd: PathBuf) -> Self {
-        Self { cwd }
+        Self {
+            cwd,
+            redactor: Arc::new(Redactor::empty()),
+        }
+    }
+
+    /// Refuse a content holding a placeholder `redactor` has produced.
+    pub fn with_redactor(mut self, redactor: Arc<Redactor>) -> Self {
+        self.redactor = redactor;
+        self
     }
 }
 
@@ -46,7 +62,7 @@ fn resolve_lexically(cwd: &Path, path: &str) -> PathBuf {
     resolved
 }
 
-fn write(cwd: &PathBuf, path: &str, content: &str, force: bool) -> ToolResult {
+fn write(cwd: &PathBuf, path: &str, content: &str, force: bool, redactor: &Redactor) -> ToolResult {
     // Lexical containment; symlinks can still escape it, which is accepted
     // (no sandbox — see the module doc).
     let target = resolve_lexically(cwd, path);
@@ -55,6 +71,16 @@ fn write(cwd: &PathBuf, path: &str, content: &str, force: bool) -> ToolResult {
             "refusing to write outside the working directory: {} \
 (pass force: true to override)",
             display_relative(cwd, &target)
+        ));
+    }
+    // Before a directory is made or a byte written: a placeholder in the
+    // content means the model is copying redacted text, not the secret.
+    if let Some(placeholder) = redactor.emitted_placeholder_in(content) {
+        return ToolResult::err(super::placeholder_refusal(
+            "write",
+            &display_relative(cwd, &target),
+            "its content",
+            &placeholder,
         ));
     }
 
@@ -120,6 +146,7 @@ force is true; reports bytes written."
                 &args.path,
                 &args.content,
                 args.force.unwrap_or(false),
+                &self.redactor,
             )
         })
     }
@@ -133,6 +160,58 @@ mod tests {
         WriteTool::new(dir.to_path_buf())
             .execute(&args, &Cancel::none())
             .await
+    }
+
+    /// A placeholder the run has produced stands for a secret, not the
+    /// value: `write` refuses it before a directory is made or a byte
+    /// written, and points at bash. The same text goes through a tool
+    /// without the redactor, or before the placeholder was produced.
+    #[tokio::test]
+    async fn refuses_a_redaction_placeholder_the_run_produced() {
+        let dir = tempfile::tempdir().unwrap();
+        let secret = "ghp_abcdefghijklmnop";
+        let env = [("GITHUB_TOKEN", secret)];
+        let redactor = Arc::new(crate::secrets::test_redactor(dir.path(), &env));
+        let placeholder = redactor.redact(secret);
+        assert_eq!(placeholder, "[redacted:GITHUB_TOKEN]");
+        let content = format!("token = {placeholder}\n");
+
+        let fresh = Arc::new(crate::secrets::test_redactor(dir.path(), &env));
+        let tool = WriteTool::new(dir.path().to_path_buf()).with_redactor(Arc::clone(&redactor));
+        let r = tool
+            .execute(
+                &serde_json::json!({"path": "a/new.txt", "content": content}),
+                &Cancel::none(),
+            )
+            .await;
+        assert!(r.is_error);
+        assert!(
+            r.output.starts_with(
+                "refusing to write a/new.txt: its content holds \
+                              the redaction placeholder [redacted:GITHUB_TOKEN]"
+            ),
+            "{}",
+            r.output
+        );
+        assert!(r.output.contains("Use bash"), "{}", r.output);
+        assert!(!dir.path().join("a").exists(), "nothing is created");
+
+        // Before the placeholder was produced, the text is the model's own.
+        let r = WriteTool::new(dir.path().to_path_buf())
+            .with_redactor(fresh)
+            .execute(
+                &serde_json::json!({"path": "fresh.txt", "content": content}),
+                &Cancel::none(),
+            )
+            .await;
+        assert!(!r.is_error, "{}", r.output);
+        // And a tool built without the run's redactor knows no placeholder.
+        let r = write_file(
+            dir.path(),
+            serde_json::json!({"path": "plain.txt", "content": content}),
+        )
+        .await;
+        assert!(!r.is_error, "{}", r.output);
     }
 
     #[tokio::test]

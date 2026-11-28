@@ -273,7 +273,7 @@ fn ranking_passes_over_a_first_choice_without_a_key() {
     let next = "local-test".to_string();
     let order = vec![head.clone(), next.clone()];
     let merge_here = |toml: &str, env: &[(String, String)]| {
-        merge_ranked(defaults.clone(), Some(toml), None, env, &order).unwrap()
+        merge_ranked(defaults.clone(), Some(toml), None, None, env, &order).unwrap()
     };
     // The first choice needs a key nobody holds and the second needs no key,
     // so the ranking must pass over it whatever the presets say.
@@ -382,7 +382,7 @@ fn a_base_url_override_never_carries_a_stored_key() {
     let next = "local-test".to_string();
     let order = vec![head.clone(), next.clone()];
     let merge_here = |toml: &str, env: &[(String, String)]| {
-        merge_ranked(defaults.clone(), Some(toml), None, env, &order).unwrap()
+        merge_ranked(defaults.clone(), Some(toml), None, None, env, &order).unwrap()
     };
     // The first choice needs a key that is held, so without an override it
     // wins. The second needs no key.
@@ -1575,4 +1575,132 @@ fn trusted_projects_reads_the_user_file_only() {
     let relative = "trusted_projects = [\"proj\"]\n";
     let err = merge(Config::default(), Some(relative), None, &home).unwrap_err();
     assert!(format!("{err:#}").contains("absolute"), "{err:#}");
+}
+
+/// `env_policy`, `env_passthrough` and `redact_secrets` are the user's
+/// alone, like `trusted_projects`: the user file sets them, a project
+/// file's values are read by nothing, and the defaults are `redact`, none
+/// and `true`. An unknown policy is an error naming the key.
+#[test]
+fn secrets_policy_reads_the_user_file_only() {
+    use crate::secrets::EnvPolicy;
+
+    let defaults = merge(Config::default(), None, None, &[]).unwrap();
+    assert_eq!(defaults.env_policy, EnvPolicy::Redact);
+    assert!(defaults.env_passthrough.is_empty());
+    assert!(defaults.redact_secrets);
+    assert!(defaults.config_warnings.is_empty());
+
+    let user =
+        "env_policy = \"strip\"\nenv_passthrough = [\"KEEP_TOKEN\"]\nredact_secrets = false\n";
+    let cfg = merge(Config::default(), Some(user), None, &[]).unwrap();
+    assert_eq!(cfg.env_policy, EnvPolicy::Strip);
+    assert_eq!(cfg.env_passthrough, ["KEEP_TOKEN"]);
+    assert!(!cfg.redact_secrets);
+
+    let project = merge(Config::default(), None, Some(user), &[]).unwrap();
+    assert_eq!(project.env_policy, EnvPolicy::Redact);
+    assert!(project.env_passthrough.is_empty());
+    assert!(project.redact_secrets);
+
+    let err = merge(
+        Config::default(),
+        Some("env_policy = \"drop\"\n"),
+        None,
+        &[],
+    )
+    .unwrap_err();
+    assert!(format!("{err:#}").contains("env_policy"), "{err:#}");
+}
+
+/// `Debug` on every config type prints a key as `Some("[redacted]")`: a
+/// failing assertion or a panic message cannot leak one.
+#[test]
+fn debug_prints_keys_as_redacted() {
+    let key = "sk-test-key-000000";
+    let user = format!("api_key = \"{key}\"\n[providers.deepseek]\napi_key = \"{key}\"\n");
+    let cfg = merge(
+        Config::default(),
+        Some(&user),
+        None,
+        &env(&[("DEEPSEEK_API_KEY", key), ("GG_API_KEY", key)]),
+    )
+    .unwrap();
+    assert_eq!(cfg.api_key.as_deref(), Some(key), "the key is really set");
+
+    for debug in [
+        format!("{cfg:?}"),
+        format!("{:?}", cfg.active_endpoint()),
+        format!("{:?}", cfg.providers["deepseek"]),
+        format!("{:?}", cfg.env_overrides),
+        format!("{:?}", cfg.flat),
+    ] {
+        assert!(!debug.contains(key), "{debug}");
+        assert!(debug.contains("api_key: Some("), "{debug}");
+        assert!(debug.contains("\"[redacted]\""), "{debug}");
+    }
+    // Unset stays unset, and the rest of the struct prints as before.
+    let bare = Config::default();
+    let debug = format!("{bare:?}");
+    assert!(debug.contains("api_key: None"), "{debug}");
+    assert!(
+        debug.contains(&format!("provider: {:?}", bare.provider)),
+        "{debug}"
+    );
+}
+
+/// `~/.gg/keys.toml` fills a provider the config files left without a key,
+/// under its canonical name; a file's key and `GG_API_KEY` still win, and
+/// an invalid file is a startup error naming it.
+#[test]
+fn keys_toml_fills_a_provider_left_keyless() {
+    let keys = "deepseek = \"from-keys-file-000\"\nzai-coding-plan = \"alias-key-0000000\"\n";
+
+    let cfg = merge_with_keys(Config::default(), None, Some(keys), None, &[]).unwrap();
+    assert_eq!(
+        cfg.providers["deepseek"].api_key.as_deref(),
+        Some("from-keys-file-000")
+    );
+    // The alias is the shipped default, so the ranked pick now holds a key.
+    assert_eq!(cfg.provider, providers::default_provider());
+    assert_eq!(cfg.api_key.as_deref(), Some("alias-key-0000000"));
+    assert!(
+        cfg.config_warnings.is_empty(),
+        "load() adds the warning, not merge"
+    );
+
+    // A config file's key wins over the keys file...
+    let user = "[providers.deepseek]\napi_key = \"from-config-file\"\n";
+    let cfg = merge_with_keys(Config::default(), Some(user), Some(keys), None, &[]).unwrap();
+    assert_eq!(
+        cfg.providers["deepseek"].api_key.as_deref(),
+        Some("from-config-file")
+    );
+    // ...and so does `GG_API_KEY` for the active endpoint.
+    let cfg = merge_with_keys(
+        Config::default(),
+        None,
+        Some(keys),
+        None,
+        &env(&[("GG_API_KEY", "gg-generic-key")]),
+    )
+    .unwrap();
+    assert_eq!(cfg.api_key.as_deref(), Some("gg-generic-key"));
+
+    // A provider's own variable fills only a provider still keyless.
+    let vars = env(&[("DEEPSEEK_API_KEY", "from-env")]);
+    let cfg = merge_with_keys(Config::default(), None, Some(keys), None, &vars).unwrap();
+    assert_eq!(
+        cfg.providers["deepseek"].api_key.as_deref(),
+        Some("from-keys-file-000")
+    );
+    let cfg = merge_with_keys(Config::default(), None, None, None, &vars).unwrap();
+    assert_eq!(
+        cfg.providers["deepseek"].api_key.as_deref(),
+        Some("from-env")
+    );
+
+    let err =
+        merge_with_keys(Config::default(), None, Some("deepseek = 42\n"), None, &[]).unwrap_err();
+    assert!(format!("{err:#}").contains("keys.toml"), "{err:#}");
 }

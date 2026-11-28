@@ -25,6 +25,8 @@ use std::path::{Path, PathBuf};
 use anyhow::Context;
 use serde::Deserialize;
 
+use crate::secrets::EnvFilter;
+
 const DEFAULT_TIMEOUT_SECS: u64 = 10;
 const REASON_CAP: usize = 2 * 1024;
 
@@ -101,9 +103,17 @@ pub struct Hooks {
     /// loader's warnings, kept so `/hooks` can say them in the TUI, where
     /// stderr is behind the alternate screen.
     ignored: Vec<String>,
+    /// What a hook process inherits of the environment (`env_policy`).
+    env_filter: EnvFilter,
 }
 
 impl Hooks {
+    /// Spawn every hook through `env_filter`, as `env_policy` asks.
+    pub fn with_env_filter(mut self, env_filter: EnvFilter) -> Self {
+        self.env_filter = env_filter;
+        self
+    }
+
     #[cfg(test)]
     pub(crate) fn new(specs: Vec<Hook>) -> Self {
         Self {
@@ -111,6 +121,7 @@ impl Hooks {
             specs,
             disabled: false,
             ignored: Vec::new(),
+            env_filter: EnvFilter::none(),
         }
     }
 
@@ -122,6 +133,7 @@ impl Hooks {
             specs: user.into_iter().chain(project).collect(),
             disabled: false,
             ignored,
+            env_filter: EnvFilter::none(),
         }
     }
 
@@ -202,6 +214,7 @@ pub(crate) fn load_from(
                 disabled: true,
                 user_specs: 0,
                 ignored: Vec::new(),
+                env_filter: EnvFilter::none(),
             },
             Vec::new(),
         ));
@@ -238,6 +251,7 @@ pub(crate) fn load_from(
             disabled: false,
             user_specs,
             ignored: ignored.clone(),
+            env_filter: EnvFilter::none(),
         },
         ignored,
     ))
