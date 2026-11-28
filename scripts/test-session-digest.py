@@ -544,6 +544,34 @@ class TimeBreakdownTest(unittest.TestCase):
         self.assertNotIn("sleep-poll", markdown)
         self.assertNotIn("prefill", markdown)
 
+    def test_timings_without_timestamps_print_no_zero_clock_figures(self):
+        """Server figures alone make the bullet; the clock figures wait for timestamps."""
+        no_clock = {
+            "type": "message",
+            "id": "a",
+            "timestamp": None,
+            "message": {
+                "role": "assistant",
+                "content": "done",
+                "timings": {"prompt_ms": 1000.0, "predicted_ms": 500.0, "cache_n": 500, "prompt_n": 500},
+            },
+        }
+        session, _, markdown = self.digest([no_clock])
+        self.assertEqual(
+            session["time"],
+            {
+                "request_s": 0.0,
+                "tool_s": 0.0,
+                "sleep_poll": {"count": 0, "seconds": 0.0},
+                "prefill_s": 1.0,
+                "decode_s": 0.5,
+                "cache_pct": 50.0,
+            },
+        )
+        self.assertIn("- Time: prefill 1.0s, decode 0.5s, cache 50.0%", markdown)
+        self.assertNotIn("request 0.0s", markdown)
+        self.assertNotIn("tools 0.0s", markdown)
+
     def test_numbers_that_are_not_finite_read_as_absent(self):
         # Python's parser accepts NaN and Infinity; neither may reach a sum.
         self.assertFalse(session_digest.is_number(float("nan")))

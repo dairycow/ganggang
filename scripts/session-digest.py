@@ -700,10 +700,12 @@ def format_seconds(seconds):
 
 def format_time(time):
     """The figures of one session's ``Time`` bullet."""
-    parts = [
-        f"request {time.request_s:.1f}s",
-        f"tools {time.tool_s:.1f}s",
-    ]
+    parts = []
+    if time.has_clock:
+        parts = [
+            f"request {time.request_s:.1f}s",
+            f"tools {time.tool_s:.1f}s",
+        ]
     if time.sleep_poll_count:
         parts.append(
             "sleep-poll {} calls {}s".format(

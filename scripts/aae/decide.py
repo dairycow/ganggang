@@ -353,10 +353,13 @@ def cmd_aa(args: argparse.Namespace) -> int:
     verdict_of(result, **rule_from(args))
     result["would_keep"] = result["verdict"] == "keep"
     kept = splits = 0
+    # A split holding more than half the passes is the complement of a smaller
+    # one, already judged, so it is skipped. At exactly half, which only an
+    # even record count reaches, both directions of the partition are judged.
     for size in range(1, len(records)):
         for chosen in itertools.combinations(range(len(records)), size):
             if size > len(records) // 2:
-                continue   # the complementary split was already judged
+                continue
             side = set(chosen)
             split = compare(
                 [r for i, r in enumerate(records) if i not in side],
