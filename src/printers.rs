@@ -125,7 +125,7 @@ impl Printer {
     fn render(&mut self, event: AgentEvent) -> Vec<String> {
         match event {
             AgentEvent::RunStarted => Vec::new(),
-            AgentEvent::RunEnded { turns } => {
+            AgentEvent::RunEnded { turns, .. } => {
                 if turns == 0 {
                     return Vec::new();
                 }

@@ -148,7 +148,7 @@ async fn a_thinking_off_endpoints_retry_carries_the_switch() {
     assert_eq!(warned(&event_values(&events)), vec![ASKED_AGAIN]);
     assert_eq!(
         event_values(&events).last().unwrap(),
-        &json!({"type": "run_ended", "turns": 2})
+        &json!({"type": "run_ended", "turns": 2, "tokens_in": 20, "tokens_out": 517, "cache_read_tokens": 0})
     );
 }
 
@@ -169,7 +169,7 @@ async fn a_forced_thinking_model_stops_without_a_retry() {
     assert_eq!(warned(&values), vec![FORCED_STOP], "{values:?}");
     assert_eq!(
         values.last().unwrap(),
-        &json!({"type": "run_ended", "turns": 1})
+        &json!({"type": "run_ended", "turns": 1, "tokens_in": 10, "tokens_out": 512, "cache_read_tokens": 0})
     );
     assert_eq!(
         server.requests.lock().unwrap().len(),
@@ -202,7 +202,7 @@ async fn a_thought_only_truncation_is_asked_again_without_reasoning() {
     );
     assert_eq!(
         values.last().unwrap(),
-        &json!({"type": "run_ended", "turns": 2})
+        &json!({"type": "run_ended", "turns": 2, "tokens_in": 20, "tokens_out": 517, "cache_read_tokens": 0})
     );
 
     let requests = server.requests.lock().unwrap().clone();
@@ -287,7 +287,7 @@ async fn reasoning_returns_to_the_configured_effort_after_one_thought_only_turn(
     assert_eq!(warned(&event_values(&events)), vec![ASKED_AGAIN]);
     assert_eq!(
         event_values(&events).last().unwrap(),
-        &json!({"type": "run_ended", "turns": 3})
+        &json!({"type": "run_ended", "turns": 3, "tokens_in": 40, "tokens_out": 525, "cache_read_tokens": 0})
     );
 }
 
@@ -329,7 +329,7 @@ async fn two_thought_only_turns_in_a_row_keep_reasoning_off_for_the_run() {
     );
     assert_eq!(
         event_values(&events).last().unwrap(),
-        &json!({"type": "run_ended", "turns": 5})
+        &json!({"type": "run_ended", "turns": 5, "tokens_in": 70, "tokens_out": 1045, "cache_read_tokens": 0})
     );
 }
 
@@ -412,7 +412,7 @@ async fn a_retry_that_is_thought_only_again_ends_the_run() {
     );
     assert_eq!(
         values.last().unwrap(),
-        &json!({"type": "run_ended", "turns": 2})
+        &json!({"type": "run_ended", "turns": 2, "tokens_in": 20, "tokens_out": 1024, "cache_read_tokens": 0})
     );
 }
 
@@ -459,7 +459,7 @@ async fn an_anthropic_retry_is_warned_about_as_the_same_request() {
     );
     assert_eq!(
         values.last().unwrap(),
-        &json!({"type": "run_ended", "turns": 2})
+        &json!({"type": "run_ended", "turns": 2, "tokens_in": 20, "tokens_out": 1024, "cache_read_tokens": 0})
     );
 }
 
@@ -495,7 +495,7 @@ async fn a_thought_only_turn_with_reasoning_off_for_the_run_names_the_request() 
     assert_eq!(requests[4]["reasoning_effort"], "none", "{}", requests[4]);
     assert_eq!(
         values.last().unwrap(),
-        &json!({"type": "run_ended", "turns": 5})
+        &json!({"type": "run_ended", "turns": 5, "tokens_in": 70, "tokens_out": 1552, "cache_read_tokens": 0})
     );
 }
 
@@ -556,7 +556,7 @@ async fn a_truncation_with_reasoning_already_off_is_not_asked_again() {
     assert_eq!(warned(&values), vec![OFF_THOUGHT_ANYWAY], "{values:?}");
     assert_eq!(
         values.last().unwrap(),
-        &json!({"type": "run_ended", "turns": 1})
+        &json!({"type": "run_ended", "turns": 1, "tokens_in": 10, "tokens_out": 512, "cache_read_tokens": 0})
     );
     assert_eq!(server.requests.lock().unwrap().len(), 1);
     assert_eq!(entries.len(), 2, "{entries:?}");
@@ -609,7 +609,7 @@ async fn a_refused_retry_ends_the_run_with_the_server_answer() {
     );
     assert_eq!(
         values.last().unwrap(),
-        &json!({"type": "run_ended", "turns": 2})
+        &json!({"type": "run_ended", "turns": 2, "tokens_in": 10, "tokens_out": 512, "cache_read_tokens": 0})
     );
     assert_eq!(
         server.requests.lock().unwrap().len(),

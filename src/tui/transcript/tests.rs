@@ -39,7 +39,12 @@ fn plain_answer_renders_user_then_assistant() {
         timings: None,
         thinking_pct: None,
     });
-    t.apply(&AgentEvent::RunEnded { turns: 1 });
+    t.apply(&AgentEvent::RunEnded {
+        turns: 1,
+        tokens_in: 0,
+        tokens_out: 0,
+        cache_read_tokens: 0,
+    });
 
     assert_eq!(texts(&t), vec!["> what version?", "0.1.0"]);
     assert_eq!(kinds(&t), vec![LineKind::User, LineKind::Assistant]);

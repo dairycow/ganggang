@@ -49,7 +49,7 @@ Stdout carries the session header record first (when a session is kept), then on
 | `tool_call_started` | `name`, `id`, `args` | A tool call begins |
 | `tool_call_finished` | `name`, `id`, `output`, `is_error` | The tool's result |
 | `turn_ended` | `stop_reason`, optional `usage`, `timings`, `thinking_pct` | The model's turn finished. `stop_reason` is `stop` (a final answer), `tool_calls` (the model requested tools), `length` (hit `max_tokens`: the answer is a prefix and will be continued when it has visible output, or the turn is asked again with reasoning off when it was nothing but reasoning), or `stream_cut` (the stream closed early and will be continued when it has visible output). A turn the user stopped emits no `turn_ended` |
-| `run_ended` | `turns` | A clean finish |
+| `run_ended` | `turns`, `tokens_in`, `tokens_out`, `cache_read_tokens` | A clean finish; the token fields are the run's cumulative totals |
 | `run_aborted` | | The run was aborted; emitted after a `warned` |
 | `warned` | `message` | A non-fatal problem (hook failure, compaction, a retried request, a truncated answer and whether it is being continued…) |
 
@@ -64,7 +64,7 @@ A run ends with either `run_ended` or `run_aborted`, so a consumer can tell them
 {"type":"turn_started"}
 {"type":"assistant_text","delta":"0.1.0"}
 {"type":"turn_ended","stop_reason":"stop"}
-{"type":"run_ended","turns":2}
+{"type":"run_ended","turns":2,"tokens_in":0,"tokens_out":0,"cache_read_tokens":0}
 ```
 
 The prompt is positional (`gg --mode json "…"`) or `-p`; `-` reads it from stdin. `Ctrl+C` and `SIGTERM` trigger a graceful abort (`run_aborted`) and exit with status 143 on `SIGTERM`.

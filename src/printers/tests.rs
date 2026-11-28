@@ -25,7 +25,12 @@ fn plain_answer_progress_to_stderr_answer_at_end() {
                 timings: None,
                 thinking_pct: None,
             },
-            AgentEvent::RunEnded { turns: 1 },
+            AgentEvent::RunEnded {
+                turns: 1,
+                tokens_in: 0,
+                tokens_out: 0,
+                cache_read_tokens: 0,
+            },
         ],
     );
 
@@ -131,7 +136,12 @@ fn tool_run_shows_call_lines_and_the_final_answer() {
                 timings: None,
                 thinking_pct: None,
             },
-            AgentEvent::RunEnded { turns: 2 },
+            AgentEvent::RunEnded {
+                turns: 2,
+                tokens_in: 0,
+                tokens_out: 0,
+                cache_read_tokens: 0,
+            },
         ],
     );
 
@@ -200,7 +210,12 @@ fn a_continued_answer_is_printed_as_one_answer() {
                 timings: None,
                 thinking_pct: None,
             },
-            AgentEvent::RunEnded { turns: 2 },
+            AgentEvent::RunEnded {
+                turns: 2,
+                tokens_in: 0,
+                tokens_out: 0,
+                cache_read_tokens: 0,
+            },
         ],
     );
     assert_eq!(p.answer(), "half answer");
@@ -358,7 +373,12 @@ fn smart_tool_formatting_and_turn_telemetry_render_cleanly() {
                 }),
                 thinking_pct: Some(50),
             },
-            AgentEvent::RunEnded { turns: 1 },
+            AgentEvent::RunEnded {
+                turns: 1,
+                tokens_in: 0,
+                tokens_out: 0,
+                cache_read_tokens: 0,
+            },
         ],
     );
     assert!(lines[1].starts_with("▸ bash cargo test "));
@@ -442,7 +462,12 @@ fn the_run_summary_carries_the_cache_hit_rate() {
             turn(800),
             AgentEvent::TurnStarted,
             turn(950),
-            AgentEvent::RunEnded { turns: 2 },
+            AgentEvent::RunEnded {
+                turns: 2,
+                tokens_in: 0,
+                tokens_out: 0,
+                cache_read_tokens: 0,
+            },
         ],
     );
     // 1750 of the 2000 prompt tokens came from the cache.

@@ -51,8 +51,17 @@ pub enum AgentEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         thinking_pct: Option<u8>,
     },
+    /// A clean finish. The token fields are the run's cumulative wire
+    /// totals (`None`-usage turns contribute nothing), so a JSON consumer
+    /// gets the whole run's spend without summing `turn_ended` records.
     RunEnded {
         turns: u32,
+        #[serde(default)]
+        tokens_in: u64,
+        #[serde(default)]
+        tokens_out: u64,
+        #[serde(default)]
+        cache_read_tokens: u64,
     },
     /// Terminal record of an aborted run (emitted after the `Warned`), so
     /// event consumers — JSON mode, the TUI — get a definite end of stream
@@ -97,8 +106,13 @@ mod tests {
             r#"{"type":"turn_ended","stop_reason":"stop"}"#
         );
         assert_eq!(
-            json(AgentEvent::RunEnded { turns: 3 }),
-            r#"{"type":"run_ended","turns":3}"#
+            json(AgentEvent::RunEnded {
+                turns: 3,
+                tokens_in: 120,
+                tokens_out: 45,
+                cache_read_tokens: 80,
+            }),
+            r#"{"type":"run_ended","turns":3,"tokens_in":120,"tokens_out":45,"cache_read_tokens":80}"#
         );
         assert_eq!(
             json(AgentEvent::Warned {

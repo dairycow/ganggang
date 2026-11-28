@@ -246,7 +246,12 @@ fn events_hooks_and_keys_are_exhaustively_documented() {
             timings: None,
             thinking_pct: None,
         },
-        AgentEvent::RunEnded { turns: 0 },
+        AgentEvent::RunEnded {
+            turns: 0,
+            tokens_in: 0,
+            tokens_out: 0,
+            cache_read_tokens: 0,
+        },
         AgentEvent::RunAborted,
         AgentEvent::Warned { message: s() },
     ];

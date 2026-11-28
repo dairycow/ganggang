@@ -53,7 +53,7 @@ async fn a_length_finish_continues_from_the_partial_answer() {
     );
     assert_eq!(
         values.last().unwrap(),
-        &json!({"type": "run_ended", "turns": 2}),
+        &json!({"type": "run_ended", "turns": 2, "tokens_in": 20, "tokens_out": 10, "cache_read_tokens": 0}),
         "the continuation turn finishes the answer"
     );
 
@@ -116,7 +116,7 @@ async fn a_blank_length_finish_does_not_continue_or_persist_empty_entry() {
     );
     assert_eq!(
         values.last().unwrap(),
-        &json!({"type": "run_ended", "turns": 1})
+        &json!({"type": "run_ended", "turns": 1, "tokens_in": 10, "tokens_out": 5, "cache_read_tokens": 0})
     );
     assert_eq!(
         server.requests.lock().unwrap().len(),
@@ -245,7 +245,7 @@ async fn the_continuation_budget_is_bounded_and_then_the_turn_ends() {
     );
     assert_eq!(
         values.last().unwrap(),
-        &json!({"type": "run_ended", "turns": MAX_CONTINUATIONS + 1}),
+        &json!({"type": "run_ended", "turns": MAX_CONTINUATIONS + 1, "tokens_in": 40, "tokens_out": 20, "cache_read_tokens": 0}),
         "the run ends cleanly, with every turn counted"
     );
     assert_eq!(
@@ -316,7 +316,7 @@ async fn a_cut_stream_continues_the_answer_instead_of_losing_it() {
     );
     assert_eq!(
         values.last().unwrap(),
-        &json!({"type": "run_ended", "turns": 2})
+        &json!({"type": "run_ended", "turns": 2, "tokens_in": 10, "tokens_out": 5, "cache_read_tokens": 0})
     );
 
     let requests = server.requests.lock().unwrap().clone();
@@ -395,7 +395,7 @@ async fn a_truncated_answer_on_the_last_turn_is_not_continued() {
     );
     assert_eq!(
         values.last().unwrap(),
-        &json!({"type": "run_ended", "turns": 1})
+        &json!({"type": "run_ended", "turns": 1, "tokens_in": 10, "tokens_out": 5, "cache_read_tokens": 0})
     );
     assert_eq!(
         server.requests.lock().unwrap().len(),
@@ -427,7 +427,7 @@ async fn continuations_count_toward_the_turn_budget_and_carry_the_wrap_up_notice
 
     assert_eq!(
         values.last().unwrap(),
-        &json!({"type": "run_ended", "turns": 3}),
+        &json!({"type": "run_ended", "turns": 3, "tokens_in": 30, "tokens_out": 15, "cache_read_tokens": 0}),
         "{values:?}"
     );
     assert!(
@@ -499,7 +499,7 @@ async fn a_run_that_keeps_truncating_stops_at_the_turn_budget() {
     );
     assert_eq!(
         values.last().unwrap(),
-        &json!({"type": "run_ended", "turns": 3})
+        &json!({"type": "run_ended", "turns": 3, "tokens_in": 30, "tokens_out": 15, "cache_read_tokens": 0})
     );
     assert_eq!(server.requests.lock().unwrap().len(), 3);
 }
