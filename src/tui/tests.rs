@@ -1897,7 +1897,7 @@ async fn task_events_fold_into_the_view() {
     assert!(state.footer.render().contains("↑305 ↓81"));
     assert!(state.footer.render().contains("ctx 10%"));
     // 250 of the 305 prompt tokens came from the cache.
-    assert!(state.footer.render().contains("cache 81%"));
+    assert!(state.footer.render().contains("CH 81%"));
     assert!(!state.busy, "the run is over");
 
     // A `!!` line is shown and nothing goes to the model.

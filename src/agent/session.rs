@@ -183,8 +183,8 @@ pub struct Usage {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning_tokens: Option<u32>,
     /// Cache-read tokens (prefix-cache hits), already folded into
-    /// `prompt_tokens`; the footer's `cache NN%` rate divides this by the
-    /// session's prompt total.
+    /// `prompt_tokens`; the footer's `CH NN%` cache hit rate divides this
+    /// by the prompt tokens of the same entry.
     #[serde(default)]
     pub cache_read_tokens: u32,
 }

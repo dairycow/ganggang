@@ -409,28 +409,74 @@ fn set_context_clamps_above_100_without_u8_wrapping() {
 
 /// The cache hit rate is a field like the rest: it appears once the
 /// provider reports cache reads, muted like the token counts, clamped at
-/// 100, and gone when there is nothing cached.
+/// 100, and gone when there is nothing cached. Its label is `CH`.
 #[test]
 fn the_cache_hit_rate_sits_beside_the_context_pct() {
     use crate::tui::theme::TRUECOLOR as T;
     let mut f = footer();
-    assert!(!text(&f).contains("cache"), "unset: no field at all");
+    assert!(!text(&f).contains("CH "), "unset: no field at all");
 
     f.set_usage(1000, 50, 0);
     f.set_cache(870, 1000);
     let shown = text(&f);
-    assert!(shown.contains("↑1000 ↓50 │ cache 87%"), "{shown}");
-    assert_eq!(colour(&f, "cache"), Some(T.muted), "a fact, not an alarm");
+    assert!(shown.contains("↑1k ↓50 │ CH 87%"), "{shown}");
+    assert_eq!(colour(&f, "CH "), Some(T.muted), "a fact, not an alarm");
 
     // The rate is clamped, never above 100.
     f.set_cache(100, 100);
-    assert!(text(&f).contains("cache 100%"), "{}", text(&f));
+    assert!(text(&f).contains("CH 100%"), "{}", text(&f));
 
     // Zero cache reads: the field is simply not there.
     f.set_cache(0, 1000);
-    assert!(!text(&f).contains("cache"), "{}", text(&f));
+    assert!(!text(&f).contains("CH "), "{}", text(&f));
 
     // Reads with no prompt to divide by: no field either.
     f.set_cache(5, 0);
-    assert!(!text(&f).contains("cache"), "{}", text(&f));
+    assert!(!text(&f).contains("CH "), "{}", text(&f));
+}
+
+/// Past a thousand a count shortens to the largest unit it fills, with
+/// tenths under ten of that unit and cut rather than rounded; below it
+/// the count stands whole.
+#[test]
+fn a_count_shortens_past_a_thousand() {
+    for (n, shown) in [
+        (0, "0"),
+        (81, "81"),
+        (999, "999"),
+        (1_000, "1k"),
+        (1_049, "1k"),
+        (1_100, "1.1k"),
+        (1_234, "1.2k"),
+        (9_999, "9.9k"),
+        (10_000, "10k"),
+        (340_000, "340k"),
+        (999_999, "999k"),
+        (1_000_000, "1M"),
+        (1_500_000, "1.5M"),
+        (12_300_000, "12M"),
+        (999_999_999, "999M"),
+        (1_000_000_000, "1B"),
+        (1_250_000_000, "1.2B"),
+        (1_000_000_000_000, "1T"),
+        (u64::MAX, "18446744T"),
+    ] {
+        assert_eq!(count::short(n), shown, "{n}");
+    }
+}
+
+/// The row's totals are the shortened counts, so a long session keeps
+/// the row short; a small session reads as it always did.
+#[test]
+fn the_row_shows_the_totals_shortened() {
+    let mut f = footer();
+    f.set_usage(1_234_567, 340_000, 0);
+    let shown = text(&f);
+    assert!(shown.contains("│ ↑1.2M ↓340k"), "{shown}");
+    assert!(
+        !shown.contains("1234567"),
+        "the whole count is gone: {shown}"
+    );
+    f.set_usage(305, 81, 0);
+    assert!(text(&f).contains("↑305 ↓81"));
 }

@@ -21,8 +21,8 @@ pub enum UiEvent {
         /// Session cache-read tokens, for `/session info`.
         cache_read_tokens: u64,
         /// Cache-read tokens and prompt tokens of the LAST assistant entry
-        /// with usage: the footer's `cache NN%` divides the first by the
-        /// second.
+        /// with usage: the footer's `CH NN%` cache hit rate divides the
+        /// first by the second.
         cache_tokens: (u64, u64),
         /// Prompt+completion tokens of the LAST assistant entry — the
         /// footer's context % (§15) is this against the context window.

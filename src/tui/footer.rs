@@ -14,6 +14,10 @@ use ratatui::text::{Line as UiLine, Span};
 
 use super::theme::{BEAT_FRAMES, Palette};
 
+mod count;
+
+use count::short;
+
 /// The mark's glyph frames, one per [`crate::tui::tick::PERIOD`] tick:
 /// each pair is the frame's two cells, one per element, and the cells
 /// concatenate to the name's width, so nothing behind the mark moves
@@ -52,7 +56,7 @@ pub struct Footer {
     /// The session's cache-read tokens, for `/session info`.
     cache_read_tokens: u64,
     /// Last turn's cache hit rate: its cache-read tokens over its prompt
-    /// tokens, once a turn reports reads. The `cache NN%` field.
+    /// tokens, once a turn reports reads. The `CH NN%` field.
     cache_pct: Option<u8>,
     /// Context usage of the last request vs the window, once known.
     context_pct: Option<u8>,
@@ -108,7 +112,7 @@ impl Footer {
         self.cache_read_tokens
     }
 
-    /// Last turn's cache hit rate, `cache NN%`: cache-read tokens over
+    /// Last turn's cache hit rate, `CH NN%`: cache-read tokens over
     /// prompt tokens. No reads, no prompt, or a provider that leaves the
     /// figure out: the field is simply not there.
     pub fn set_cache(&mut self, cache_read_tokens: u64, prompt_tokens: u64) {
@@ -262,14 +266,15 @@ impl Footer {
 
     /// One row of spans, each already carrying the style its role means:
     /// the mark in the crest's reds, the location in pale grey, the model
-    /// in body
-    /// text, the thinking level in muted, the totals in muted, the context
-    /// number in muted (going gold then red as the window fills), the
-    /// throughput figures in muted, the watch state in gold, and, only
-    /// while a run is stopping, the word `stopping…` in a field of its
-    /// own. The mark at the left is the row's only spinner, and at rest
-    /// and at work it is all the row says about the run: no status word,
-    /// and no separator after the last field.
+    /// in body text, the thinking level in muted, the totals in muted
+    /// (whole below a thousand, then shortened: `↑305 ↓81`,
+    /// `↑1.2M ↓340k`), the context number in muted (going gold then red
+    /// as the window fills), the cache hit rate in muted, the throughput
+    /// figures in muted, the watch state in gold, and, only while a run
+    /// is stopping, the word `stopping…` in a field of its own. The mark
+    /// at the left is the row's only spinner, and at rest and at work it
+    /// is all the row says about the run: no status word, and no
+    /// separator after the last field.
     pub fn spans(&self, palette: &Palette) -> UiLine<'static> {
         let muted = Style::new().fg(palette.muted);
         // The mark is its own two cells, the same two the name takes up
@@ -296,7 +301,10 @@ impl Footer {
         }
         spans.extend([
             field(muted),
-            Span::styled(format!("↑{} ↓{}", self.tokens_in, self.tokens_out), muted),
+            Span::styled(
+                format!("↑{} ↓{}", short(self.tokens_in), short(self.tokens_out)),
+                muted,
+            ),
         ]);
         if let Some(pct) = self.context_pct {
             spans.push(field(muted));
@@ -305,11 +313,11 @@ impl Footer {
                 Style::new().fg(Self::ctx_colour(palette, pct)),
             ));
         }
-        // The last turn's KV-cache hit rate, once a turn reports cache
-        // reads. Absent, the field is simply not there.
+        // The last turn's cache hit rate (`CH`), once a turn reports
+        // cache reads. Absent, the field is simply not there.
         if let Some(pct) = self.cache_pct {
             spans.push(field(muted));
-            spans.push(Span::styled(format!("cache {pct}%"), muted));
+            spans.push(Span::styled(format!("CH {pct}%"), muted));
         }
         // Throughput, when the backend reports it: Strata does, most
         // cloud providers do not. Absent, the field is simply not there.
