@@ -971,7 +971,7 @@ def fixes_ok(ans, cwd):
         ["cargo", "test", "--quiet"], cwd=cwd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
     ).returncode != 0:
         return False
-    return "6" in ans
+    return re.search(r"\b6\b", ans) is not None
 
 
 def rename_wide_ok(cwd):
@@ -1118,7 +1118,7 @@ core_tasks = [
         s4,
         "Rename the function `fetch_items` to `load_items` everywhere in this crate (definition, imports, call "
         "sites and tests), then run `cargo test` and reply with just the number of tests that pass.",
-        lambda ans, cwd: rename_wide_ok(cwd) and "8" in ans,
+        lambda ans, cwd: rename_wide_ok(cwd) and re.search(r"\b8\b", ans) is not None,
     ),
 ]
 
@@ -1360,14 +1360,30 @@ def run_task(task):
         think_pct = 0.0
     # Where the wall time went, from the entry timestamps: req_s sums the
     # gaps that end at an assistant entry; tool_s is the time spent in tools.
-    # A call takes its recorded duration_ms when it has one, else its share of
-    # the batch gap. Gaps over an hour are a resumed session, not latency.
+    # A call takes its recorded duration_ms when it has one; when a batch of
+    # results carries none, they split the assistant-to-last-result span
+    # evenly. Gaps over an hour are a resumed session, not latency.
     req_s = tool_s = batch_elapsed = 0.0
     tool_time = {}
     slow_calls = []
+    batch_share = {}
+    for i, (t, role, _m) in enumerate(timeline):
+        if role != "assistant" or t is None:
+            continue
+        j, span = i + 1, []
+        while j < len(timeline) and timeline[j][1] == "tool_result":
+            span.append(j)
+            j += 1
+        last_t = timeline[span[-1]][0] if span else None
+        if last_t is None or last_t - t >= 3600:
+            continue
+        if any(timeline[k][2].get("duration_ms") is not None for k in span):
+            continue
+        share = (last_t - t) / len(span)
+        batch_share.update(dict.fromkeys(span, share))
     prev_t = prev_role = None
     prev_calls = {}
-    for t, role, m in timeline:
+    for idx, (t, role, m) in enumerate(timeline):
         if t is None or prev_t is None or (t - prev_t) >= 3600:
             prev_t, prev_role = t, role
             continue
@@ -1377,9 +1393,16 @@ def run_task(task):
             batch_elapsed = 0.0
         elif role == "tool_result":
             gap = t - prev_t if prev_role == "assistant" else 0.0
-            recorded = m.get("duration_ms") is not None
-            duration = m["duration_ms"] / 1000.0 if recorded else max(0.0, gap - batch_elapsed)
-            batch_elapsed = batch_elapsed + duration if recorded else gap
+            if idx in batch_share:
+                duration = batch_share[idx]
+            elif m.get("duration_ms") is not None:
+                duration = m["duration_ms"] / 1000.0
+            else:
+                duration = max(0.0, gap - batch_elapsed)
+            if m.get("duration_ms") is not None:
+                batch_elapsed = batch_elapsed + duration
+            else:
+                batch_elapsed = gap
             tool_name = prev_calls.get(m.get("tool_call_id"), "?")
             tool_time[tool_name] = tool_time.get(tool_name, 0.0) + duration
             tool_s += duration

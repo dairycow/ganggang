@@ -540,15 +540,67 @@ with open(out, "a") as fh:
 PY
 """
 
+# The recapture passes (side best, no EVAL_ONLY) crash; the canary pass, also
+# side best, drifts far from the stored baseline so the loop reaches recapture.
+STUB_EVAL_RECAPTURE = """#!/usr/bin/env bash
+set -euo pipefail
+side=$(basename "$(dirname "$GG_BIN")")
+mode=$(cat "$STUB_DIR/mode" 2>/dev/null || echo win)
+python3 - "$EVAL_OUT" "$side" "$mode" "$EVAL_SUITE" <<'PY'
+import json, sys
+out, side, mode, suite = sys.argv[1:5]
+if side == "best" and "canary" not in out:
+    sys.exit(3)
+if side == "best":
+    names, turns = ["T1", "T2", "T3"], [30, 50, 90]
+else:
+    names = ["H1", "H2"] if suite in ("heldout", "private") else ["T1", "T2", "T3"]
+    turns = [3, 5] if len(names) == 2 else [4, 6, 10]
+    if side == "candidate" and mode == "win":
+        turns = [t - 1 for t in turns]
+    if side == "candidate" and mode == "loss":
+        turns = [t + 1 for t in turns]
+results = [
+    {"task": n, "pass": not (side == "candidate" and mode == "loss" and n == names[-1]),
+     "turns": t, "gen_tok": 100, "sum_prompt": 1000}
+    for n, t in zip(names, turns)
+]
+rec = {"passed": sum(r["pass"] for r in results), "total": len(results), "results": results,
+       "total_sum_prompt": 1000 * len(results), "total_gen_tok": 100 * len(results)}
+with open(out, "a") as fh:
+    fh.write(json.dumps(rec) + "\\n")
+PY
+"""
+
+# Like STUB_EDITOR, but the second hypothesis is behavioural, so the second
+# experiment runs the behavioural measure and its recapture.
+STUB_EDITOR_BEHAVIOURAL_LOSS = """#!/usr/bin/env bash
+cat > /dev/null
+n=$(cat "$STUB_DIR/calls" 2>/dev/null || echo 0)
+n=$((n + 1))
+echo "$n" > "$STUB_DIR/calls"
+if [[ "$n" -eq 1 ]]; then
+  printf 'feature\\n' >> src/lib.txt
+  printf 'Hypothesis: B2 Adding a line to lib.txt lowers turns because the model reads less.\\nClass: behavioural\\nPrediction: Suite model-seconds x0.90.\\nEvidence: None yet.\\nRisk: Larger results.\\n' > AAE-HYPOTHESIS.md
+  echo win > "$STUB_DIR/mode"
+else
+  printf 'second\\n' >> src/lib.txt
+  printf 'Hypothesis: A second line helps too.\\nClass: behavioural\\nPrediction: x0.95.\\nEvidence: None yet.\\nRisk: None.\\n' > AAE-HYPOTHESIS.md
+  echo loss > "$STUB_DIR/mode"
+fi
+python3 -c 'import json, sys; print(json.dumps({"type": "message", "message": {"role": "assistant", "content": "SUMMARY: change %s applied.\\n\\nREFLECTION: The previous result says the band is real.\\n" % sys.argv[1]}}))' "$n" >> "$AAE_SESS"
+printf 'SUMMARY: change %s applied.\\n\\nREFLECTION: The previous result says the band is real.\\n' "$n"
+"""
+
 
 class LoopEndToEndTest(unittest.TestCase):
-    def rig(self):
+    def rig(self, branch="aae/test"):
         """A repository with the supervisor, stubs for everything it drives, and the env."""
         tmp = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, tmp, True)
         repo, session, stub_bin, stub_dir = tmp / "repo", tmp / "session", tmp / "bin", tmp / "stub"
         repo.mkdir()
-        git(repo, "init", "-q", "-b", "aae/test")
+        git(repo, "init", "-q", "-b", branch)
         git(repo, "config", "user.name", "Test")
         git(repo, "config", "user.email", "test@example.com")
         (repo / "src").mkdir()
@@ -557,6 +609,11 @@ class LoopEndToEndTest(unittest.TestCase):
         shutil.copy(LOOP, repo / "scripts" / "aae-loop.sh")
         shutil.copytree(AAE, repo / "scripts" / "aae", ignore=shutil.ignore_patterns("__pycache__"))
         shutil.copytree(SCRIPTS.parent / ".agents" / "skills" / "aae", repo / ".agents" / "skills" / "aae")
+        # state.py endpoint falls back to the shipped presets two levels above
+        # its own file: give the rig repo that file so the fallback resolves
+        # without the developer's ~/.gg/config.toml.
+        (repo / "src" / "config").mkdir(parents=True)
+        shutil.copy(SCRIPTS.parent / "src" / "config" / "presets.toml", repo / "src" / "config" / "presets.toml")
         git(repo, "add", "-A")
         git(repo, "commit", "-q", "-m", "initial")
 
@@ -578,14 +635,19 @@ class LoopEndToEndTest(unittest.TestCase):
         cargo = stub_bin / "cargo"
         cargo.write_text('#!/usr/bin/env bash\nif [[ "${1:-}" == "test" ]]; then echo "test result: ok. 3 passed; 0 failed"; fi\nexit 0\n', encoding="utf-8")
         cargo.chmod(0o755)
+        home = tmp / "home"
+        home.mkdir()
         args = [
             "--session-dir", session, "--budget", "1h", "--close-reserve", "5m", "--reps", "1", "--baseline-reps", "2",
             "--max-ratio", "0.92",
-            "--endpoint", "chutes", "--latency", LATENCY, "--private-tasks", private, "--editor-gg", stub_dir / "editor",
+            "--endpoint", "deepseek", "--latency", LATENCY, "--private-tasks", private, "--editor-gg", stub_dir / "editor",
             "--eval-script", stub_dir / "eval.sh", "--bench-script", stub_dir / "bench.sh", "--build-cmd", "cargo build --release",
             "--built-gg", stub_dir / "editor", "--docs-cmd", "true", "--gate-cmd", stub_dir / "gate.sh", "--skip-closeout", "--no-email",
         ]
-        env = {"PATH": f"{stub_bin}:{os.environ.get('PATH', '')}", "STUB_DIR": str(stub_dir), "EDITOR_POLL": "0.2"}
+        env = {
+            "HOME": str(home), "PATH": f"{stub_bin}:{os.environ.get('PATH', '')}",
+            "STUB_DIR": str(stub_dir), "EDITOR_POLL": "0.2",
+        }
         return repo, session, args, env
 
     def run_phase(self, repo, args, env, *extra):
@@ -667,19 +729,144 @@ class LoopEndToEndTest(unittest.TestCase):
         proc = self.run_phase(repo, args, env, "--resume", "--iterations", "1", "--recandidate", f"{discarded}:2")
         self.assertIn("re-measuring", proc.stdout)
         self.assertNotIn("editor (", proc.stdout)
+        self.assertNotIn("Traceback", proc.stderr, msg=proc.stderr)
         self.assertEqual((Path(env["STUB_DIR"]) / "calls").read_text(), calls)
+        closing = json.loads((session / "report" / "experiments" / "003" / "closing.json").read_text())
+        self.assertEqual(closing["summary"], "change 2 applied.")
         rows = [json.loads(line) for line in (session / "ledger.jsonl").read_text().splitlines()]
         self.assertEqual([row["outcome"] for row in rows], ["keep", "discard", "discard"])
+        self.assertEqual(rows[2]["summary"], "change 2 applied.", msg=proc.stderr)
         self.assertEqual(json.loads((session / "report" / "experiments" / "003" / "meta.json").read_text())["title"],
                          "A second line helps too.")
         self.assertEqual(git(repo, "rev-list", "--count", "HEAD").strip(), "2")
 
+    def resume_attempt(self, repo, args, env, *extra):
+        """A loop run whose failure may be the point: the exit status is the caller's."""
+        return subprocess.run(
+            ["bash", str(repo / "scripts" / "aae-loop.sh"), *(str(arg) for arg in (*args, *extra))],
+            capture_output=True, text=True, env={**os.environ, **env},
+        )
+
+    def test_setup_refuses_a_baseline_side_that_produced_nothing(self):
+        """A dead heldout or private baseline would void every later pass-rate verdict."""
+        repo, session, args, env = self.rig()
+        stub_dir = Path(env["STUB_DIR"])
+        body = STUB_EVAL.split("set -euo pipefail\n", 1)[1]
+        for guard, expected in (
+            ('if [[ "$EVAL_SUITE" == heldout ]]; then exit 3; fi\n', "the baseline heldout pass crashed"),
+            ('if [[ "$EVAL_SUITE" == heldout ]]; then exit 0; fi\n', "the baseline heldout pass produced no record"),
+        ):
+            stub = stub_dir / "half.sh"
+            stub.write_text("#!/usr/bin/env bash\nset -euo pipefail\n" + guard + body, encoding="utf-8")
+            stub.chmod(0o755)
+            run = [*args]
+            run[run.index("--eval-script") + 1] = stub
+            proc = self.resume_attempt(repo, run, env, "--setup-only")
+            self.assertEqual(proc.returncode, 1, msg=proc.stdout + proc.stderr)
+            self.assertIn(expected, proc.stderr)
+            self.assertIn("eval-baseline-heldout", proc.stderr)
+            self.assertFalse((session / "report" / "aa.json").exists())
+
+    def test_recapture_failure_keeps_the_old_baseline(self):
+        """A crashed recapture must not truncate the baseline it was refreshing."""
+        repo, session, args, env = self.rig()
+        stub_dir = Path(env["STUB_DIR"])
+        for name, body in (("editor", STUB_EDITOR_BEHAVIOURAL_LOSS), ("eval.sh", STUB_EVAL_RECAPTURE)):
+            path = stub_dir / name
+            path.write_text(body, encoding="utf-8")
+            path.chmod(0o755)
+        proc = self.run_phase(repo, args, env, "--iterations", "2")
+        self.assertIn("WARN: the core recapture produced no pass; the old best-core.jsonl stays", proc.stdout)
+        first = (session / "eval" / "001-core.jsonl").read_text()
+        self.assertTrue(first.strip())
+        self.assertEqual((session / "eval" / "best-core.jsonl").read_text(), first)
+        self.assertTrue((session / "eval" / "best-heldout.jsonl").read_text().strip())
+        rows = [json.loads(line) for line in (session / "ledger.jsonl").read_text().splitlines()]
+        self.assertEqual([row["outcome"] for row in rows], ["keep", "discard"], msg=proc.stdout + proc.stderr)
+
+    def test_relaunch_moves_the_previous_records_aside(self):
+        """A fresh start must not let run_pass append to the last session's records."""
+        repo, session, args, env = self.rig()
+        self.run_phase(repo, args, env, "--iterations", "1")
+        old = (session / "eval" / "baseline-core.jsonl").read_text()
+        self.assertTrue(old.strip())
+        self.run_phase(repo, args, env, "--setup-only")
+        self.assertTrue((session / "session.previous.json").exists())
+        self.assertEqual((session / "eval" / "previous" / "baseline-core.jsonl").read_text(), old)
+        self.assertTrue((session / "eval" / "previous" / "001-core.jsonl").exists())
+        self.assertFalse((session / "eval" / "001-core.jsonl").exists())
+
+    def test_fresh_clock_survives_the_resume(self):
+        """--fresh-clock writes its new start at once, so a later plain resume keeps it."""
+        repo, session, args, env = self.rig()
+        self.run_phase(repo, args, env, "--setup-only")
+        setup_started = json.loads((session / "session.json").read_text())["started_at"]
+        self.run_phase(repo, args, env, "--resume", "--fresh-clock", "--close-reserve", "55m", "--skip-closeout")
+        restarted = json.loads((session / "session.json").read_text())["started_at"]
+        self.assertGreater(restarted, setup_started)
+        self.run_phase(repo, args, env, "--resume", "--close-reserve", "55m", "--skip-closeout")
+        self.assertEqual(json.loads((session / "session.json").read_text())["started_at"], restarted)
+
+    def test_topup_thickens_the_kept_baseline(self):
+        repo, session, args, env = self.rig()
+        proc = self.run_phase(repo, args, env, "--topup", "1", "--iterations", "1")
+        rows = [json.loads(line) for line in (session / "ledger.jsonl").read_text().splitlines()]
+        self.assertEqual([row["outcome"] for row in rows], ["keep"])
+        lines = (session / "eval" / "best-core.jsonl").read_text().splitlines()
+        self.assertEqual(len(lines), 2, "the keep plus one top-up pass")
+
     def test_resume_refuses_a_missing_session(self):
         tmp = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, tmp, True)
-        proc = loop("--resume", "--session-dir", tmp / "none", "--private-tasks", Path.home() / ".gg" / "aae" / "private_tasks.py")
+        private = tmp / "private_tasks.py"
+        private.write_text("TASKS = []\n", encoding="utf-8")
+        proc = loop("--resume", "--session-dir", tmp / "none", "--private-tasks", private)
         self.assertEqual(proc.returncode, 1)
         self.assertIn("nothing to resume", proc.stderr)
+
+    def test_resume_refuses_a_foreign_branch(self):
+        """The reset must land on the branch the session ran, not on whatever is checked out."""
+        repo, session, args, env = self.rig()
+        self.run_phase(repo, args, env, "--setup-only")
+        git(repo, "checkout", "-b", "other")
+        proc = self.resume_attempt(repo, args, env, "--resume")
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("the session ran on branch 'aae/test'", proc.stderr)
+        self.assertIn("'other' is checked out", proc.stderr)
+        self.assertEqual(git(repo, "rev-parse", "HEAD").strip(), git(repo, "rev-parse", "aae/test").strip())
+
+    def test_resume_refuses_main_without_allow_main(self):
+        """A session that ran on main needs --allow-main again on resume."""
+        repo, session, args, env = self.rig("main")
+        self.run_phase(repo, args, env, "--allow-main", "--setup-only")
+        proc = self.resume_attempt(repo, args, env, "--resume")
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("refusing to run on 'main'; use --allow-main", proc.stderr)
+        proc = self.resume_attempt(
+            repo, args, env, "--resume", "--allow-main", "--fresh-clock", "--close-reserve", "55m", "--skip-closeout"
+        )
+        self.assertEqual(proc.returncode, 0, msg=proc.stdout + proc.stderr)
+        self.assertIn("resuming speed-", proc.stdout)
+        self.assertEqual(git(repo, "branch", "--show-current").strip(), "main")
+
+    def test_resume_refuses_dirt_the_loop_did_not_write(self):
+        """The loop's own leftovers are reset away; anything else stops the resume."""
+        repo, session, args, env = self.rig()
+        self.run_phase(repo, args, env, "--setup-only")
+        (repo / "notes.txt").write_text("mine\n", encoding="utf-8")
+        (repo / "AAE-HYPOTHESIS.md").write_text("left over\n", encoding="utf-8")
+        proc = self.resume_attempt(repo, args, env, "--resume")
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("notes.txt", proc.stderr)
+        self.assertIn("commit or stash", proc.stderr)
+        self.assertNotIn("AAE-HYPOTHESIS.md", proc.stderr)
+        (repo / "notes.txt").unlink()
+        proc = self.resume_attempt(
+            repo, args, env, "--resume", "--fresh-clock", "--close-reserve", "55m", "--skip-closeout"
+        )
+        self.assertEqual(proc.returncode, 0, msg=proc.stdout + proc.stderr)
+        self.assertIn("AAE-HYPOTHESIS.md", proc.stdout, "the reset must log what it discards")
+        self.assertEqual(git(repo, "status", "--porcelain"), "")
 
 
 if __name__ == "__main__":

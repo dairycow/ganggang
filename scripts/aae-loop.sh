@@ -46,8 +46,6 @@ EMAIL_TO=""; ITERATIONS=0; SKIP_CLOSEOUT=0; NO_EMAIL=0
 EVAL_SCRIPT="$HERE/eval.sh"; BENCH_SCRIPT="$HERE/bench.sh"; BUILD_CMD="cargo build --release"
 BUILT_GG=""; DOCS_CMD="scripts/sync-docs.sh"; GATE_CMD=""; PRIVATE_TASKS=""
 CANARY="T1_regex_grep,T4_edit_and_test,T8_replace_all_refactor"
-# Loose rules for the pass checks: "keep" there means "did not regress".
-LOOSE="--max-ratio 1.03 --min-wins 0 --discard-ratio 1.03 --discard-wins -1 --discard-floor 1.03"
 PASS_ONLY="--max-ratio 0 --min-wins 0 --discard-ratio 99 --discard-wins -1 --discard-floor 99"
 
 usage() {
@@ -78,6 +76,8 @@ Options:
   --pairs N              Interleaved pairs in the final confirmation (default: 3)
   --max-tokens N         Stop evaluating after this many prompt+generated tokens
                          (default: 60000000)
+  --topup N              After a behavioural keep, run N extra best core passes
+                         to thicken the kept baseline (default: 0)
   --close-reserve DUR    Time held back for confirmation and the report
                          (default: 75m)
   --max-ratio R          Keep when the path score improves to xR or better and is
@@ -134,6 +134,7 @@ while [[ $# -gt 0 ]]; do
     --concurrency) require_value "$@"; CONCURRENCY="$2"; shift 2 ;;
     --pairs) require_value "$@"; PAIRS="$2"; shift 2 ;;
     --max-tokens) require_value "$@"; MAX_TOKENS="$2"; shift 2 ;;
+    --topup) require_value "$@"; TOPUP="$2"; shift 2 ;;
     --close-reserve) require_value "$@"; CLOSE_RESERVE="$2"; shift 2 ;;
     --max-ratio) require_value "$@"; MAX_RATIO="$2"; THRESHOLDS_GIVEN=1; shift 2 ;;
     --min-wins) require_value "$@"; MIN_WINS="$2"; THRESHOLDS_GIVEN=1; shift 2 ;;
@@ -185,6 +186,7 @@ CLOSE_RESERVE_S=$(to_seconds "$CLOSE_RESERVE") || die "--close-reserve must look
 for number in "$REPS" "$BASELINE_REPS" "$CONCURRENCY" "$PAIRS" "$MAX_TOKENS" "$EDITOR_TIMEOUT" "$MAX_TURNS"; do
   [[ "$number" =~ ^[1-9][0-9]*$ ]] || die "numeric options must be positive integers (got: $number)"
 done
+[[ "$TOPUP" =~ ^[0-9]+$ ]] || die "--topup must be a non-negative integer (got: $TOPUP)"
 
 ROOT=${ROOT:-$(cd -- "$HERE/.." >/dev/null 2>&1 && pwd)}
 ROOT=$(cd -- "$ROOT" >/dev/null 2>&1 && pwd)
@@ -224,7 +226,7 @@ refresh() {
 }
 checkpoint() {
   PY state save --session-dir "$SESSION_DIR" "best_commit=$BEST_COMMIT" "exp_last=$LAST_EXP" \
-    "kept=$KEPT" "max_ratio=$MAX_RATIO" "min_wins=$MIN_WINS" "discard_ratio=$DISCARD_RATIO" \
+    "kept=$KEPT" "started_at=$START" "max_ratio=$MAX_RATIO" "min_wins=$MIN_WINS" "discard_ratio=$DISCARD_RATIO" \
     "discard_wins=$DISCARD_WINS" "discard_floor=$DISCARD_FLOOR" "min_decisive=$MIN_DECISIVE" "strong_ratio=$STRONG_RATIO" \
     "thresholds={\"max_ratio\": $MAX_RATIO, \"min_wins\": $MIN_WINS, \"discard_ratio\": $DISCARD_RATIO, \"discard_wins\": $DISCARD_WINS, \"discard_floor\": $DISCARD_FLOOR}" >/dev/null
   heartbeat
@@ -232,13 +234,17 @@ checkpoint() {
 
 # --- the benchmark endpoint ---------------------------------------------------
 EP_URL=""; EP_MODEL=""; EP_CTX="0"; EP_KEY=""; EP_MAXTOK="0"; EP_LABEL=""; EP_KEYENV="-"; EP_CONCURRENCY=""
+PRESETS_TOML="$ROOT/src/config/presets.toml"
 resolve_endpoint() {
   local line
-  line=$(PY state endpoint --name "$ENDPOINT" ${ENDPOINT_MODEL:+--model "$ENDPOINT_MODEL"}) || exit 1
+  # --presets is spelled out because state.py applies its presets default to
+  # `endpoint` only: a provider that lives only in gg's shipped presets would
+  # crash the key lookup with presets unset.
+  line=$(PY state endpoint --name "$ENDPOINT" --presets "$PRESETS_TOML" ${ENDPOINT_MODEL:+--model "$ENDPOINT_MODEL"}) || exit 1
   IFS=$'\t' read -r EP_URL EP_MODEL EP_CTX EP_MAXTOK <<< "$line"
   # The key goes into the environment of the eval's gg processes only: never
   # into a file, a log or the editor's prompt.
-  EP_KEY=$(PY state endpoint-key --name "$ENDPOINT") || EP_KEY=""
+  EP_KEY=$(PY state endpoint-key --name "$ENDPOINT" --presets "$PRESETS_TOML") || EP_KEY=""
   EP_LABEL="$ENDPOINT"
   if [[ -z "$LATENCY" ]]; then
   LATENCY=$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import decide; print(",".join(map(str, decide.PRESETS[decide.preset_name(sys.argv[2])])))' "$AAE" "$ENDPOINT")
@@ -276,6 +282,7 @@ run_pass() {  # side suite out-file (reads EP_*, EVAL_ONLY, EVAL_TIMEOUT, EVAL_M
   (
     cd /
     EVAL_BASE_URL="$EP_URL" EVAL_MODEL="${EP_MODEL:-}" EVAL_MAX_CONTEXT="${EP_CTX:-0}" \
+      EVAL_MAX_TOKENS="${EP_MAXTOK:-0}" \
       EVAL_LABEL="${EP_LABEL:-}" EVAL_CONCURRENCY="${EP_CONCURRENCY:-$CONCURRENCY}" EVAL_SUITE="$suite" \
       EVAL_PRIVATE_TASKS="$PRIVATE_TASKS" EVAL_SESSIONS_DIR="$SESSION_DIR/sessions/$name-$stamp" \
       EVAL_OUT="$out" EVAL_ONLY="${EVAL_ONLY:-}" EVAL_TIMEOUT="${EVAL_TIMEOUT:-}" \
@@ -341,6 +348,47 @@ commit_through_gate() {  # message, log file
   fi
 }
 
+refuse_foreign_dirt() {
+  # What a resume is about to reset away must be the loop's own: the AAE files
+  # it writes in the root, or a path that differs between the best commit and
+  # the candidate ref a crashed experiment left behind. Anything else is the
+  # developer's work, and reset --hard would destroy it.
+  local dirty line path allowed="" foreign="" candidate ahead
+  dirty=$(git -C "$ROOT" status --porcelain)
+  if [[ -n "$dirty" ]]; then
+    candidate=$(git -C "$ROOT" rev-parse -q --verify "refs/aae/$TAG/candidate" 2>/dev/null || true)
+    if [[ -n "$candidate" ]]; then allowed=$(git -C "$ROOT" diff --name-only "$BEST_COMMIT" "$candidate"); fi
+    while IFS= read -r line; do
+      [[ -n "$line" ]] || continue
+      path=${line:3}
+      if [[ "$path" == *" -> "* ]]; then path=${path##* -> }; fi
+      path=${path#\"}; path=${path%\"}
+      case "$path" in
+        AAE-HYPOTHESIS.md|AAE-DESIGN-REVIEW.md) continue ;;
+      esac
+      if [[ -n "$allowed" ]] && printf '%s\n' "$allowed" | grep -qxF -- "$path"; then continue; fi
+      foreign+="$path"$'\n'
+    done <<< "$dirty"
+  fi
+  if [[ -n "$foreign" ]]; then
+    log "refusing to resume: the worktree holds changes the loop did not write:"
+    printf '%s' "$foreign" | while IFS= read -r path; do
+      if [[ -n "$path" ]]; then log "  $path"; fi
+    done
+    die "worktree changes the loop did not write ($(printf '%s' "$foreign" | paste -sd, -)); inspect them, then commit or stash before resuming"
+  fi
+  ahead=$(git -C "$ROOT" rev-list --count "$BEST_COMMIT..HEAD" 2>/dev/null || echo 0)
+  if [[ -z "$dirty" && "$ahead" -eq 0 ]]; then return 0; fi
+  log "resetting to $BEST_COMMIT discards:"
+  printf '%s\n' "$dirty" | while IFS= read -r line; do
+    if [[ -n "$line" ]]; then log "  ${line:3}"; fi
+  done
+  if [[ "$ahead" -gt 0 ]]; then
+    git -C "$ROOT" log --reverse --format='%h %s' "$BEST_COMMIT..HEAD" | while IFS= read -r line; do log "  commit $line"; done
+  fi
+  return 0
+}
+
 # --- session state ------------------------------------------------------------
 BRANCH=$(git -C "$ROOT" branch --show-current 2>/dev/null || echo "")
 START=$(date +%s); END=$((START + BUDGET_S))
@@ -366,8 +414,19 @@ if [[ "$RESUME" -eq 1 ]]; then
     START=$(saved started_at)
   fi
   END=$((START + BUDGET_S)); BUDGET_S=$((END - START))
+  # A restarted clock persists here: a resume that runs no experiment never
+  # reaches checkpoint, and the next plain resume must not revive the old clock.
+  PY state save --session-dir "$SESSION_DIR" "started_at=$START" >/dev/null
   [[ "$(saved root)" == "$ROOT" ]] || die "the session in $SESSION_DIR belongs to $(saved root), not $ROOT"
   git -C "$ROOT" cat-file -e "$BEST_COMMIT^{commit}" || die "best commit $BEST_COMMIT is gone"
+  # The start refusals apply again: a resume that finds another branch checked
+  # out must not reset it, and the tree must hold only the loop's own work.
+  saved_branch=$(saved branch)
+  if [[ "$saved_branch" == null ]]; then saved_branch=""; fi
+  [[ "$BRANCH" == "$saved_branch" ]] \
+    || die "the session ran on branch '${saved_branch:-detached HEAD}' but '${BRANCH:-detached HEAD}' is checked out; check out the session's branch before resuming"
+  [[ ( "$BRANCH" != main && "$BRANCH" != master ) || "$ALLOW_MAIN" -eq 1 ]] || die "refusing to run on '$BRANCH'; use --allow-main"
+  refuse_foreign_dirt
   restore_best
   log "resuming $TAG at $BEST_COMMIT after $LAST_EXP experiment(s), $(fmt_dur "$((END - $(date +%s)))") left"
 else
@@ -376,7 +435,20 @@ else
     [[ ( "$BRANCH" != main && "$BRANCH" != master ) || "$ALLOW_MAIN" -eq 1 ]] || die "refusing to run on '$BRANCH'; use --allow-main"
     if [[ -f "$SESSION_DIR/session.json" ]]; then
       mv "$SESSION_DIR/session.json" "$SESSION_DIR/session.previous.json"
-      log "moved the old session.json aside"
+      # The previous session's eval records go with it: run_pass appends, so
+      # records left behind would blend two code states into one noise band.
+      moved_records=""
+      mkdir -p "$SESSION_DIR/eval/previous"
+      for old in "$SESSION_DIR"/eval/*.jsonl; do
+        [[ -e "$old" ]] || continue
+        mv -f "$old" "$SESSION_DIR/eval/previous/"
+        moved_records=1
+      done
+      if [[ -n "$moved_records" ]]; then
+        log "moved the old session.json and its eval records aside"
+      else
+        log "moved the old session.json aside"
+      fi
     fi
   fi
   BEST_COMMIT=$(git -C "$ROOT" rev-parse HEAD); BASELINE_COMMIT=$BEST_COMMIT
@@ -436,8 +508,13 @@ setup() {
     run_pass baseline core "$SESSION_DIR/eval/baseline-core.jsonl" || die "baseline pass $i crashed"
     if [[ $i -eq 1 ]]; then refuse_dead_benchmark "$SESSION_DIR/eval/baseline-core.jsonl"; fi
   done
-  run_pass baseline heldout "$SESSION_DIR/eval/baseline-heldout.jsonl" || log "WARN: the baseline heldout pass crashed"
-  run_pass baseline private "$SESSION_DIR/eval/baseline-private.jsonl" || log "WARN: the baseline private pass crashed"
+  for suite in heldout private; do
+    out="$SESSION_DIR/eval/baseline-$suite.jsonl"
+    run_pass baseline "$suite" "$out" \
+      || die "the baseline $suite pass crashed; see $SESSION_DIR/logs/eval-baseline-$suite-*.log"
+    [[ -s "$out" ]] \
+      || die "the baseline $suite pass produced no record; see $SESSION_DIR/logs/eval-baseline-$suite-*.log"
+  done
   local suite spec
   for suite in core heldout private; do
     if [[ -f "$SESSION_DIR/eval/baseline-$suite.jsonl" ]]; then
@@ -485,15 +562,27 @@ decide_core() {  # cand-core-file extra thresholds ("" for the keep rule)
   PY decide decide --latency "$LATENCY" --base "$SESSION_DIR/eval/best-core.jsonl" --cand "$1" $RULE ${2:-} > "$DEC"
 }
 recapture_baseline() {
-  local i suite
-  : > "$SESSION_DIR/eval/best-core.jsonl"
-  for ((i = 1; i <= REPS + 1; i++)); do
-    over_budget && break
-    run_pass best core "$SESSION_DIR/eval/best-core.jsonl" || return 0
-  done
-  for suite in heldout private; do
-    : > "$SESSION_DIR/eval/best-$suite.jsonl"
-    run_pass best "$suite" "$SESSION_DIR/eval/best-$suite.jsonl" || true
+  # The passes append, so each suite goes to a fresh file that replaces its
+  # baseline only once the recapture produced something: a crashed or
+  # over-budget pass must leave the old baseline standing.
+  local i suite tmp
+  for suite in core heldout private; do
+    tmp="$SESSION_DIR/eval/.recapture-$suite.jsonl"
+    rm -f "$tmp"
+    if [[ "$suite" == core ]]; then
+      for ((i = 1; i <= REPS + 1; i++)); do
+        over_budget && break
+        run_pass best core "$tmp" || break
+      done
+    else
+      run_pass best "$suite" "$tmp" || true
+    fi
+    if [[ -s "$tmp" ]]; then
+      mv "$tmp" "$SESSION_DIR/eval/best-$suite.jsonl"
+    else
+      rm -f "$tmp"
+      log "WARN: the $suite recapture produced no pass; the old best-$suite.jsonl stays"
+    fi
   done
 }
 side_holds() {  # suite: 0 when the pass rate holds, 1 when it dropped, 2 when the eval crashed
@@ -612,6 +701,10 @@ run_experiment() {
     fi
     git -C "$ROOT" update-ref -d CHERRY_PICK_HEAD >/dev/null 2>&1 || true
     cp "$SESSION_DIR/report/experiments/$(printf '%03d' "$((10#${again#*:}))")/hypothesis.md" "$hyp"
+    # No editor ran, so no closing lines were extracted: reuse the original
+    # experiment's closing when it survives, else an empty one.
+    orig="$SESSION_DIR/report/experiments/$(printf '%03d' "$((10#${again#*:}))")/closing.json"
+    if [[ -f "$orig" ]]; then cp "$orig" "$expdir/closing.json"; else echo '{"summary": "", "reflection": ""}' > "$expdir/closing.json"; fi
   else
     if [[ "$IDLE" -ge 3 ]]; then
       assigned=$(grep -m1 '^- \[ \] ' "$SESSION_DIR/backlog.md" | sed 's/^- \[ \] //' || true)
