@@ -40,13 +40,13 @@ RECANDIDATE=""
 TOPUP=0; BENCH_RUNS=3; EVAL_RETRIES=6
 # Hard caps on the steps that run cargo, so a wedged build cannot stall the night.
 BUILD_TIMEOUT=2400; GATE_TIMEOUT=2400; BENCH_TIMEOUT=2400; DOCS_TIMEOUT=1500
-MAX_RATIO=0.88; MIN_WINS=0.75; DISCARD_RATIO=1.05; DISCARD_WINS=0.0
+MAX_RATIO=0.88; MIN_WINS=0.75; DISCARD_RATIO=1.05
 DISCARD_FLOOR=0.98; MIN_DECISIVE=3; STRONG_RATIO=0.65; THRESHOLDS_GIVEN=0
 EMAIL_TO=""; ITERATIONS=0; SKIP_CLOSEOUT=0; NO_EMAIL=0
 EVAL_SCRIPT="$HERE/eval.sh"; BENCH_SCRIPT="$HERE/bench.sh"; BUILD_CMD="cargo build --release"
 BUILT_GG=""; DOCS_CMD="scripts/sync-docs.sh"; GATE_CMD=""; PRIVATE_TASKS=""
 CANARY="T1_regex_grep,T4_edit_and_test,T8_replace_all_refactor"
-PASS_ONLY="--max-ratio 0 --min-wins 0 --discard-ratio 99 --discard-wins -1 --discard-floor 99"
+PASS_ONLY="--max-ratio 0 --min-wins 0 --discard-ratio 99 --discard-floor 99"
 
 usage() {
   cat <<'EOF'
@@ -139,7 +139,6 @@ while [[ $# -gt 0 ]]; do
     --max-ratio) require_value "$@"; MAX_RATIO="$2"; THRESHOLDS_GIVEN=1; shift 2 ;;
     --min-wins) require_value "$@"; MIN_WINS="$2"; THRESHOLDS_GIVEN=1; shift 2 ;;
     --discard-ratio) require_value "$@"; DISCARD_RATIO="$2"; THRESHOLDS_GIVEN=1; shift 2 ;;
-    --discard-wins) require_value "$@"; DISCARD_WINS="$2"; THRESHOLDS_GIVEN=1; shift 2 ;;
     --discard-floor) require_value "$@"; DISCARD_FLOOR="$2"; THRESHOLDS_GIVEN=1; shift 2 ;;
     --min-decisive) require_value "$@"; MIN_DECISIVE="$2"; THRESHOLDS_GIVEN=1; shift 2 ;;
     --strong-ratio) require_value "$@"; STRONG_RATIO="$2"; THRESHOLDS_GIVEN=1; shift 2 ;;
@@ -227,8 +226,8 @@ refresh() {
 checkpoint() {
   PY state save --session-dir "$SESSION_DIR" "best_commit=$BEST_COMMIT" "exp_last=$LAST_EXP" \
     "kept=$KEPT" "started_at=$START" "max_ratio=$MAX_RATIO" "min_wins=$MIN_WINS" "discard_ratio=$DISCARD_RATIO" \
-    "discard_wins=$DISCARD_WINS" "discard_floor=$DISCARD_FLOOR" "min_decisive=$MIN_DECISIVE" "strong_ratio=$STRONG_RATIO" \
-    "thresholds={\"max_ratio\": $MAX_RATIO, \"min_wins\": $MIN_WINS, \"discard_ratio\": $DISCARD_RATIO, \"discard_wins\": $DISCARD_WINS, \"discard_floor\": $DISCARD_FLOOR}" >/dev/null
+    "discard_floor=$DISCARD_FLOOR" "min_decisive=$MIN_DECISIVE" "strong_ratio=$STRONG_RATIO" \
+    "thresholds={\"max_ratio\": $MAX_RATIO, \"min_wins\": $MIN_WINS, \"discard_ratio\": $DISCARD_RATIO, \"discard_floor\": $DISCARD_FLOOR}" >/dev/null
   heartbeat
 }
 
@@ -404,7 +403,7 @@ if [[ "$RESUME" -eq 1 ]]; then
     # Flags win; otherwise the session keeps the rule it started with.
     saved_rule() { local v; v=$(PY state get --session-dir "$SESSION_DIR" "$1"); [[ -n "$v" && "$v" != null ]] && echo "$v" || echo "$2"; }
     MAX_RATIO=$(saved_rule max_ratio "$MAX_RATIO"); MIN_WINS=$(saved_rule min_wins "$MIN_WINS")
-    DISCARD_RATIO=$(saved_rule discard_ratio "$DISCARD_RATIO"); DISCARD_WINS=$(saved_rule discard_wins "$DISCARD_WINS")
+    DISCARD_RATIO=$(saved_rule discard_ratio "$DISCARD_RATIO")
     DISCARD_FLOOR=$(saved_rule discard_floor "$DISCARD_FLOOR"); MIN_DECISIVE=$(saved_rule min_decisive "$MIN_DECISIVE")
     STRONG_RATIO=$(saved_rule strong_ratio "$STRONG_RATIO")
   fi
@@ -458,7 +457,7 @@ else
     git -C "$ROOT" update-ref -d "refs/aae/$TAG/candidate" 2>/dev/null || true
   fi
 fi
-RULE="--max-ratio $MAX_RATIO --min-wins $MIN_WINS --discard-ratio $DISCARD_RATIO --discard-wins $DISCARD_WINS --discard-floor $DISCARD_FLOOR --min-decisive $MIN_DECISIVE --strong-ratio $STRONG_RATIO"
+RULE="--max-ratio $MAX_RATIO --min-wins $MIN_WINS --discard-ratio $DISCARD_RATIO --discard-floor $DISCARD_FLOOR --min-decisive $MIN_DECISIVE --strong-ratio $STRONG_RATIO"
 
 resolve_endpoint
 log "aae-loop: tag=$TAG root=$ROOT branch=${BRANCH:-detached} endpoint=$EP_LABEL model=${EP_MODEL:-probed} latency=$LATENCY budget=$(fmt_dur "$BUDGET_S")"

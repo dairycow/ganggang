@@ -211,7 +211,6 @@ def verdict_of(
     max_ratio: float,
     min_wins: float,
     discard_ratio: float,
-    discard_wins: float,
     discard_floor: float = 0.98,
     min_decisive: int = 3,
     strong_ratio: float = 0.65,
@@ -324,7 +323,7 @@ def rule_from(args: argparse.Namespace) -> dict:
     """The keep rule's numbers, as the flags give them."""
     return {
         "max_ratio": args.max_ratio, "min_wins": args.min_wins, "discard_ratio": args.discard_ratio,
-        "discard_wins": args.discard_wins, "discard_floor": args.discard_floor,
+        "discard_floor": args.discard_floor,
         "min_decisive": args.min_decisive, "strong_ratio": args.strong_ratio,
     }
 
@@ -422,7 +421,6 @@ def add_rule(sub: argparse.ArgumentParser) -> None:
     sub.add_argument("--max-ratio", type=float, default=0.88)
     sub.add_argument("--min-wins", type=float, default=0.75)
     sub.add_argument("--discard-ratio", type=float, default=1.05)
-    sub.add_argument("--discard-wins", type=float, default=0.0)
     sub.add_argument("--discard-floor", type=float, default=0.98)
     sub.add_argument("--min-decisive", type=int, default=3)
     sub.add_argument("--strong-ratio", type=float, default=0.65)
