@@ -341,6 +341,47 @@ commit_through_gate() {  # message, log file
   fi
 }
 
+refuse_foreign_dirt() {
+  # What a resume is about to reset away must be the loop's own: the AAE files
+  # it writes in the root, or a path that differs between the best commit and
+  # the candidate ref a crashed experiment left behind. Anything else is the
+  # developer's work, and reset --hard would destroy it.
+  local dirty line path allowed="" foreign="" candidate ahead
+  dirty=$(git -C "$ROOT" status --porcelain)
+  if [[ -n "$dirty" ]]; then
+    candidate=$(git -C "$ROOT" rev-parse -q --verify "refs/aae/$TAG/candidate" 2>/dev/null || true)
+    if [[ -n "$candidate" ]]; then allowed=$(git -C "$ROOT" diff --name-only "$BEST_COMMIT" "$candidate"); fi
+    while IFS= read -r line; do
+      [[ -n "$line" ]] || continue
+      path=${line:3}
+      if [[ "$path" == *" -> "* ]]; then path=${path##* -> }; fi
+      path=${path#\"}; path=${path%\"}
+      case "$path" in
+        AAE-HYPOTHESIS.md|AAE-DESIGN-REVIEW.md) continue ;;
+      esac
+      if [[ -n "$allowed" ]] && printf '%s\n' "$allowed" | grep -qxF -- "$path"; then continue; fi
+      foreign+="$path"$'\n'
+    done <<< "$dirty"
+  fi
+  if [[ -n "$foreign" ]]; then
+    log "refusing to resume: the worktree holds changes the loop did not write:"
+    printf '%s' "$foreign" | while IFS= read -r path; do
+      if [[ -n "$path" ]]; then log "  $path"; fi
+    done
+    die "worktree changes the loop did not write ($(printf '%s' "$foreign" | paste -sd, -)); inspect them, then commit or stash before resuming"
+  fi
+  ahead=$(git -C "$ROOT" rev-list --count "$BEST_COMMIT..HEAD" 2>/dev/null || echo 0)
+  if [[ -z "$dirty" && "$ahead" -eq 0 ]]; then return 0; fi
+  log "resetting to $BEST_COMMIT discards:"
+  printf '%s\n' "$dirty" | while IFS= read -r line; do
+    if [[ -n "$line" ]]; then log "  ${line:3}"; fi
+  done
+  if [[ "$ahead" -gt 0 ]]; then
+    git -C "$ROOT" log --reverse --format='%h %s' "$BEST_COMMIT..HEAD" | while IFS= read -r line; do log "  commit $line"; done
+  fi
+  return 0
+}
+
 # --- session state ------------------------------------------------------------
 BRANCH=$(git -C "$ROOT" branch --show-current 2>/dev/null || echo "")
 START=$(date +%s); END=$((START + BUDGET_S))
@@ -368,6 +409,14 @@ if [[ "$RESUME" -eq 1 ]]; then
   END=$((START + BUDGET_S)); BUDGET_S=$((END - START))
   [[ "$(saved root)" == "$ROOT" ]] || die "the session in $SESSION_DIR belongs to $(saved root), not $ROOT"
   git -C "$ROOT" cat-file -e "$BEST_COMMIT^{commit}" || die "best commit $BEST_COMMIT is gone"
+  # The start refusals apply again: a resume that finds another branch checked
+  # out must not reset it, and the tree must hold only the loop's own work.
+  saved_branch=$(saved branch)
+  if [[ "$saved_branch" == null ]]; then saved_branch=""; fi
+  [[ "$BRANCH" == "$saved_branch" ]] \
+    || die "the session ran on branch '${saved_branch:-detached HEAD}' but '${BRANCH:-detached HEAD}' is checked out; check out the session's branch before resuming"
+  [[ ( "$BRANCH" != main && "$BRANCH" != master ) || "$ALLOW_MAIN" -eq 1 ]] || die "refusing to run on '$BRANCH'; use --allow-main"
+  refuse_foreign_dirt
   restore_best
   log "resuming $TAG at $BEST_COMMIT after $LAST_EXP experiment(s), $(fmt_dur "$((END - $(date +%s)))") left"
 else

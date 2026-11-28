@@ -542,13 +542,13 @@ PY
 
 
 class LoopEndToEndTest(unittest.TestCase):
-    def rig(self):
+    def rig(self, branch="aae/test"):
         """A repository with the supervisor, stubs for everything it drives, and the env."""
         tmp = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, tmp, True)
         repo, session, stub_bin, stub_dir = tmp / "repo", tmp / "session", tmp / "bin", tmp / "stub"
         repo.mkdir()
-        git(repo, "init", "-q", "-b", "aae/test")
+        git(repo, "init", "-q", "-b", branch)
         git(repo, "config", "user.name", "Test")
         git(repo, "config", "user.email", "test@example.com")
         (repo / "src").mkdir()
@@ -674,12 +674,65 @@ class LoopEndToEndTest(unittest.TestCase):
                          "A second line helps too.")
         self.assertEqual(git(repo, "rev-list", "--count", "HEAD").strip(), "2")
 
+    def resume_attempt(self, repo, args, env, *extra):
+        """A loop run whose failure may be the point: the exit status is the caller's."""
+        return subprocess.run(
+            ["bash", str(repo / "scripts" / "aae-loop.sh"), *(str(arg) for arg in (*args, *extra))],
+            capture_output=True, text=True, env={**os.environ, **env},
+        )
+
     def test_resume_refuses_a_missing_session(self):
         tmp = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, tmp, True)
-        proc = loop("--resume", "--session-dir", tmp / "none", "--private-tasks", Path.home() / ".gg" / "aae" / "private_tasks.py")
+        private = tmp / "private_tasks.py"
+        private.write_text("TASKS = []\n", encoding="utf-8")
+        proc = loop("--resume", "--session-dir", tmp / "none", "--private-tasks", private)
         self.assertEqual(proc.returncode, 1)
         self.assertIn("nothing to resume", proc.stderr)
+
+    def test_resume_refuses_a_foreign_branch(self):
+        """The reset must land on the branch the session ran, not on whatever is checked out."""
+        repo, session, args, env = self.rig()
+        self.run_phase(repo, args, env, "--setup-only")
+        git(repo, "checkout", "-b", "other")
+        proc = self.resume_attempt(repo, args, env, "--resume")
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("the session ran on branch 'aae/test'", proc.stderr)
+        self.assertIn("'other' is checked out", proc.stderr)
+        self.assertEqual(git(repo, "rev-parse", "HEAD").strip(), git(repo, "rev-parse", "aae/test").strip())
+
+    def test_resume_refuses_main_without_allow_main(self):
+        """A session that ran on main needs --allow-main again on resume."""
+        repo, session, args, env = self.rig("main")
+        self.run_phase(repo, args, env, "--allow-main", "--setup-only")
+        proc = self.resume_attempt(repo, args, env, "--resume")
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("refusing to run on 'main'; use --allow-main", proc.stderr)
+        proc = self.resume_attempt(
+            repo, args, env, "--resume", "--allow-main", "--fresh-clock", "--close-reserve", "55m", "--skip-closeout"
+        )
+        self.assertEqual(proc.returncode, 0, msg=proc.stdout + proc.stderr)
+        self.assertIn("resuming speed-", proc.stdout)
+        self.assertEqual(git(repo, "branch", "--show-current").strip(), "main")
+
+    def test_resume_refuses_dirt_the_loop_did_not_write(self):
+        """The loop's own leftovers are reset away; anything else stops the resume."""
+        repo, session, args, env = self.rig()
+        self.run_phase(repo, args, env, "--setup-only")
+        (repo / "notes.txt").write_text("mine\n", encoding="utf-8")
+        (repo / "AAE-HYPOTHESIS.md").write_text("left over\n", encoding="utf-8")
+        proc = self.resume_attempt(repo, args, env, "--resume")
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("notes.txt", proc.stderr)
+        self.assertIn("commit or stash", proc.stderr)
+        self.assertNotIn("AAE-HYPOTHESIS.md", proc.stderr)
+        (repo / "notes.txt").unlink()
+        proc = self.resume_attempt(
+            repo, args, env, "--resume", "--fresh-clock", "--close-reserve", "55m", "--skip-closeout"
+        )
+        self.assertEqual(proc.returncode, 0, msg=proc.stdout + proc.stderr)
+        self.assertIn("AAE-HYPOTHESIS.md", proc.stdout, "the reset must log what it discards")
+        self.assertEqual(git(repo, "status", "--porcelain"), "")
 
 
 if __name__ == "__main__":
