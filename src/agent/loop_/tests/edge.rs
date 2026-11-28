@@ -60,7 +60,7 @@ async fn malformed_arguments_warn_and_feed_back_end_to_end() {
     );
     assert_eq!(
         values.last().unwrap(),
-        &json!({"type": "run_ended", "turns": 2})
+        &json!({"type": "run_ended", "turns": 2, "tokens_in": 30, "tokens_out": 13, "cache_read_tokens": 0})
     );
 
     // The replayed call carries {} — never the invalid text. Found by role:
@@ -172,7 +172,7 @@ async fn empty_final_answer_emits_a_warning_and_still_ends_cleanly() {
     );
     assert_eq!(
         values.last().unwrap(),
-        &json!({"type": "run_ended", "turns": 1})
+        &json!({"type": "run_ended", "turns": 1, "tokens_in": 0, "tokens_out": 0, "cache_read_tokens": 0})
     );
 }
 
@@ -293,7 +293,7 @@ async fn a_latched_abort_flag_does_not_poison_the_next_run() {
     assert!(result.is_ok());
     assert_eq!(
         event_values(&events).last().unwrap(),
-        &json!({"type": "run_ended", "turns": 1}),
+        &json!({"type": "run_ended", "turns": 1, "tokens_in": 10, "tokens_out": 5, "cache_read_tokens": 0}),
         "run() resets the flag at entry — a stale latch must not abort"
     );
 }

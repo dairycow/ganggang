@@ -45,7 +45,7 @@ async fn a_complete_turn_starts_the_continuation_chain_again() {
     let values = event_values(&events);
     assert_eq!(
         values.last().unwrap(),
-        &json!({"type": "run_ended", "turns": 11}),
+        &json!({"type": "run_ended", "turns": 11, "tokens_in": 160, "tokens_out": 70, "cache_read_tokens": 0}),
         "{values:?}"
     );
     let continued = warned(&values)
@@ -98,7 +98,7 @@ async fn the_run_cap_stops_a_run_that_keeps_truncating_on_and_off() {
     );
     assert_eq!(
         values.last().unwrap(),
-        &json!({"type": "run_ended", "turns": 17})
+        &json!({"type": "run_ended", "turns": 17, "tokens_in": 210, "tokens_out": 97, "cache_read_tokens": 0})
     );
     assert_eq!(
         server.requests.lock().unwrap().len(),

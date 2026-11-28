@@ -281,7 +281,7 @@ async fn plain_answer_is_one_turn() {
             json!({"type": "turn_started"}),
             json!({"type": "assistant_text", "delta": "hello there"}),
             json!({"type": "turn_ended", "stop_reason": "stop", "usage": {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15, "cache_read_tokens": 0}}),
-            json!({"type": "run_ended", "turns": 1}),
+            json!({"type": "run_ended", "turns": 1, "tokens_in": 10, "tokens_out": 5, "cache_read_tokens": 0}),
         ]
     );
     assert_eq!(entries.len(), 2);
@@ -315,7 +315,7 @@ async fn tool_call_round_trip_replays_in_second_request() {
             json!({"type": "turn_started"}),
             json!({"type": "assistant_text", "delta": "done"}),
             json!({"type": "turn_ended", "stop_reason": "stop", "usage": {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15, "cache_read_tokens": 0}}),
-            json!({"type": "run_ended", "turns": 2}),
+            json!({"type": "run_ended", "turns": 2, "tokens_in": 30, "tokens_out": 13, "cache_read_tokens": 0}),
         ]
     );
 
@@ -384,7 +384,7 @@ async fn tool_error_recovers_and_completes() {
     );
     assert_eq!(
         event_values(&events).last().unwrap(),
-        &json!({"type": "run_ended", "turns": 2})
+        &json!({"type": "run_ended", "turns": 2, "tokens_in": 30, "tokens_out": 13, "cache_read_tokens": 0})
     );
 
     let tool_result = messages_of(&entries[2]);
@@ -448,7 +448,7 @@ async fn streamed_run_emits_deltas_and_records_the_same_session() {
             json!({"type": "assistant_text", "delta": "do"}),
             json!({"type": "assistant_text", "delta": "ne"}),
             json!({"type": "turn_ended", "stop_reason": "stop", "usage": {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15, "cache_read_tokens": 0}}),
-            json!({"type": "run_ended", "turns": 2}),
+            json!({"type": "run_ended", "turns": 2, "tokens_in": 30, "tokens_out": 13, "cache_read_tokens": 0}),
         ]
     );
 

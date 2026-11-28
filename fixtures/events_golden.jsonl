@@ -6,4 +6,4 @@
 {"type":"turn_started"}
 {"type":"assistant_text","delta":"done"}
 {"type":"turn_ended","stop_reason":"stop"}
-{"type":"run_ended","turns":2}
+{"type":"run_ended","turns":2,"tokens_in":0,"tokens_out":0,"cache_read_tokens":0}

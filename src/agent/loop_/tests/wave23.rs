@@ -106,7 +106,7 @@ async fn max_turns_nudges_at_80_pct_and_stops_cleanly_at_limit() {
     }));
     assert_eq!(
         values.last().unwrap(),
-        &json!({"type": "run_ended", "turns": 3})
+        &json!({"type": "run_ended", "turns": 3, "tokens_in": 60, "tokens_out": 24, "cache_read_tokens": 0})
     );
 
     // Ephemeral wrap-up nudge rode in requests 2 & 3 on the last tool message,

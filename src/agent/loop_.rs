@@ -137,6 +137,11 @@ impl Agent {
         }
 
         let mut turns = 0u32;
+        // The run's cumulative wire tokens: RunEnded reports the sum, so a
+        // JSON consumer gets the totals without re-reading every TurnEnded.
+        let mut tokens_in = 0u64;
+        let mut tokens_out = 0u64;
+        let mut cache_read_tokens = 0u64;
         // The time budget's two lines, each crossed once per run: the 80%
         // nudge, then the final request.
         let mut time_soft_nudged = false;
@@ -316,6 +321,13 @@ impl Agent {
             };
             let (message, warnings) = session::from_response(outcome.response)?;
             let turn_usage = message.usage;
+            // Read before the cut paths move `turn_usage` into their
+            // telemetry: every reported turn counts toward the totals.
+            if let Some(usage) = &turn_usage {
+                tokens_in += u64::from(usage.prompt_tokens);
+                tokens_out += u64::from(usage.completion_tokens);
+                cache_read_tokens += u64::from(usage.cache_read_tokens);
+            }
             let thinking_pct = session::thinking_pct(&message);
             let has_visible_output = message.content.as_deref().is_some_and(|s| !s.is_empty())
                 || !message.tool_calls.is_empty();
@@ -567,7 +579,14 @@ impl Agent {
         {
             events.send(AgentEvent::Warned { message: warning }).await?;
         }
-        events.send(AgentEvent::RunEnded { turns }).await?;
+        events
+            .send(AgentEvent::RunEnded {
+                turns,
+                tokens_in,
+                tokens_out,
+                cache_read_tokens,
+            })
+            .await?;
         Ok(())
     }
 }

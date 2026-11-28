@@ -115,7 +115,12 @@ mod tests {
                 timings: None,
                 thinking_pct: None,
             },
-            AgentEvent::RunEnded { turns: 2 },
+            AgentEvent::RunEnded {
+                turns: 2,
+                tokens_in: 0,
+                tokens_out: 0,
+                cache_read_tokens: 0,
+            },
         ];
         let rendered: Vec<String> = events.iter().map(event_line).map(Result::unwrap).collect();
         let golden: Vec<&str> = raw.lines().collect();

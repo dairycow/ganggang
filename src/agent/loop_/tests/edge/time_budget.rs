@@ -148,7 +148,9 @@ async fn the_soft_line_nudges_once_without_rewriting_the_request() {
     );
     assert_eq!(
         values.last(),
-        Some(&json!({"type": "run_ended", "turns": 3})),
+        Some(
+            &json!({"type": "run_ended", "turns": 3, "tokens_in": 50, "tokens_out": 21, "cache_read_tokens": 0})
+        ),
         "a nudge is not a stop"
     );
 
@@ -216,7 +218,9 @@ async fn a_final_turn_that_answers_ends_the_run() {
     assert!(stop < ended, "{values:?}");
     assert_eq!(
         values.last(),
-        Some(&json!({"type": "run_ended", "turns": 2}))
+        Some(
+            &json!({"type": "run_ended", "turns": 2, "tokens_in": 30, "tokens_out": 13, "cache_read_tokens": 0})
+        )
     );
     assert_eq!(clock.load(Ordering::SeqCst), 10);
 }
@@ -246,7 +250,9 @@ async fn a_final_turn_that_asks_for_tools_runs_none_and_stops() {
     assert_eq!(requests.len(), 2, "no request follows the final turn");
     assert_eq!(
         values.last(),
-        Some(&json!({"type": "run_ended", "turns": 2}))
+        Some(
+            &json!({"type": "run_ended", "turns": 2, "tokens_in": 40, "tokens_out": 16, "cache_read_tokens": 0})
+        )
     );
     // Every call is answered, so the session stays replay-safe, and the
     // answer says why the second call did not run.
@@ -280,7 +286,9 @@ async fn a_batch_that_outlives_the_budget_costs_no_final_request() {
     assert_eq!(requests.len(), 2);
     assert_eq!(
         values.last(),
-        Some(&json!({"type": "run_ended", "turns": 2}))
+        Some(
+            &json!({"type": "run_ended", "turns": 2, "tokens_in": 30, "tokens_out": 13, "cache_read_tokens": 0})
+        )
     );
     assert_eq!(tool_results(&agent), vec!["t1"]);
     assert_eq!(clock.load(Ordering::SeqCst), 20);
@@ -308,7 +316,9 @@ async fn a_cut_on_the_final_turn_is_not_continued() {
     assert_eq!(requests.len(), 1 + 1, "the cut is not asked for again");
     assert_eq!(
         values.last(),
-        Some(&json!({"type": "run_ended", "turns": 2}))
+        Some(
+            &json!({"type": "run_ended", "turns": 2, "tokens_in": 30, "tokens_out": 13, "cache_read_tokens": 0})
+        )
     );
 }
 
@@ -317,7 +327,9 @@ async fn the_clock_starts_with_the_run_and_needs_a_budget() {
     let (values, _, budgeted, _) = run(vec![text_response("done")], 1000, 900, None).await;
     assert_eq!(
         values.last(),
-        Some(&json!({"type": "run_ended", "turns": 1}))
+        Some(
+            &json!({"type": "run_ended", "turns": 1, "tokens_in": 10, "tokens_out": 5, "cache_read_tokens": 0})
+        )
     );
     assert_eq!(budgeted.seconds_into_run(), Some(900));
 
