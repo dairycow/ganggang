@@ -7,10 +7,11 @@ confirmation, comparison and marathon files). Every input is optional: the
 report is rebuilt after every experiment, so it renders whatever exists at
 that moment and a missing file is never a failure.
 
-The trajectory plots each evaluated experiment's suite model-seconds against
-the original baseline. Kept experiments compound (each is measured against
-the previous best), discarded ones are drawn relative to the best at the
-time. Lower is better. Stdlib only; see scripts/test-aae-loop.py.
+The trajectory plots each behavioural experiment's suite model-seconds against
+the original baseline. Kept behavioural experiments compound (each is measured
+against the previous best), discarded ones are drawn relative to the best at
+the time. Deterministic and design keeps carry no suite ratio, so they never
+move the compound. Lower is better. Stdlib only; see scripts/test-aae-loop.py.
 """
 
 from __future__ import annotations
@@ -138,7 +139,7 @@ def trajectory_svg(points: list[tuple[int, float, str]], band: tuple[float, floa
         f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" '
         f'viewBox="0 0 {width} {height}" font-family="ui-monospace,Menlo,monospace" font-size="11">',
         f'<rect width="{width}" height="{height}" fill="#fff"/>',
-        '<text x="56" y="13" fill="#333">suite model-seconds against the original baseline (lower is better)</text>',
+        '<text x="56" y="13" fill="#333">suite model-seconds of the behavioural keeps against the original baseline (lower is better)</text>',
     ]
     if band:
         top_y, bottom_y = y_of(band[1]), y_of(band[0])
@@ -225,8 +226,9 @@ def build_report(data: dict) -> str:
     lines.append(
         f"**{len(kept)} kept** of {len(evaluated)} evaluated experiments"
         f"{f', {len(unproductive)} failed before measuring' if unproductive else ''}. "
-        f"Suite model-seconds against the original baseline: **x{fmt(cumulative)}**"
-        f" (lower is better)."
+        f"Behavioural keeps compound to **x{fmt(cumulative)}** suite model-seconds against "
+        f"the original baseline (lower is better); deterministic and design keeps do "
+        f"not move this number."
     )
     if confirmation:
         lines.append(
@@ -349,7 +351,8 @@ def build_email(data: dict) -> str:
     confirmation = data["confirmation"] if isinstance(data["confirmation"], dict) else None
     lines = [
         f"gg AAE speed session {session.get('tag')}: {len(kept)} kept of "
-        f"{len(data['metas'])} experiments. Suite model-seconds against the baseline x{fmt(cumulative)}.",
+        f"{len(data['metas'])} experiments. Behavioural keeps compound to "
+        f"x{fmt(cumulative)} suite model-seconds against the baseline.",
         "",
     ]
     if confirmation:

@@ -143,19 +143,26 @@ def cmd_confirm(args: argparse.Namespace) -> int:
     ):
         checked = None
         if base_paths and cand_paths:
-            side_result = decide.compare(
-                decide.load_records(base_paths), decide.load_records(cand_paths), latency, 0.5
-            )
-            checked = side_result["pass_ok"]
-            core[f"{key}_passed"] = [side_result["base_passed"], side_result["cand_passed"]]
+            base_side = decide.load_records(base_paths)
+            cand_side = decide.load_records(cand_paths)
+            if base_side and cand_side:
+                side_result = decide.compare(base_side, cand_side, latency, 0.5)
+                checked = side_result["pass_ok"]
+                core[f"{key}_passed"] = [side_result["base_passed"], side_result["cand_passed"]]
         core[f"{key}_pass_ok"] = checked
-    heldout_ok = core["heldout_pass_ok"] is not False
-    private_ok = core["private_pass_ok"] is not False
-    confirmed = core["verdict"] == "keep" and heldout_ok and private_ok
-    verdict = core["verdict"] if (heldout_ok and private_ok) else "refuted"
-    if not (heldout_ok and private_ok):
-        core["reason"] += "; a heldout pass rate dropped"
+    dropped = [key for key in ("heldout", "private") if core[f"{key}_pass_ok"] is False]
+    missing = [key for key in ("heldout", "private") if core[f"{key}_pass_ok"] is None]
+    confirmed = core["verdict"] == "keep" and not dropped and not missing
+    if dropped or missing:
+        verdict = "refuted"
+        notes = [f"the {key} pass rate dropped" for key in dropped]
+        notes += [f"no {key} evidence, so that check is not confirmed" for key in missing]
+        core["reason"] += "; " + "; ".join(notes)
+    else:
+        verdict = core["verdict"]
     result = {**core, "verdict": verdict, "confirmed": confirmed}
+    if missing:
+        result["missing_evidence"] = missing
     write_json(args.out, result)
     decide.emit(result)
     return 0

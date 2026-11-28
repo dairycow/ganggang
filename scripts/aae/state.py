@@ -164,8 +164,8 @@ def cmd_test_count(args: argparse.Namespace) -> int:
                 match = re.search(r"test result: ok\. (\d+) passed", re.sub(r"\x1b\[[0-9;]*m", "", line))
                 if match:
                     total += int(match.group(1))
-    except OSError:
-        total = 0
+    except OSError as exc:
+        raise SystemExit(f"FAIL: cannot read {args.log}: {exc}") from exc
     print(total)
     return 0
 
@@ -263,6 +263,8 @@ def cmd_field(args: argparse.Namespace) -> int:
 
 
 def provider_from_presets(path: Path, name: str) -> dict:
+    if path is None:
+        return {}
     try:
         with path.open("rb") as handle:
             providers = tomllib.load(handle).get("providers", {})
@@ -303,6 +305,11 @@ def cmd_endpoint(args: argparse.Namespace) -> int:
 
 
 def cmd_endpoint_key(args: argparse.Namespace) -> int:
+    if sys.stdout.isatty():
+        raise SystemExit(
+            "FAIL: stdout is a terminal; capture the output instead, "
+            "e.g. KEY=$(python3 scripts/aae/state.py endpoint-key --name <provider>)"
+        )
     provider = resolve_provider(args.name, args.config, args.presets)
     key = provider.get("api_key") or os.environ.get(provider.get("api_key_env") or "", "") or ""
     sys.stdout.write(key)
@@ -370,7 +377,7 @@ def main(argv=None) -> int:
         "field": cmd_field, "endpoint": cmd_endpoint, "endpoint-key": cmd_endpoint_key,
         "test-count": cmd_test_count,
     }
-    if args.command == "endpoint" and not args.presets:
+    if args.command in ("endpoint", "endpoint-key") and not args.presets:
         args.presets = Path(__file__).resolve().parents[2] / "src" / "config" / "presets.toml"
     return handlers[args.command](args)
 
