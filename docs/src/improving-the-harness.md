@@ -21,7 +21,7 @@ The digest redacts known token shapes (API keys, Bearer tokens, private-key bloc
 
 ## The improvement loop
 
-`scripts/improve-loop.sh` is an eval-gated hill climb over the agent's behaviour. It needs a clean working tree, a branch other than `main` or `master` unless `--allow-main`, a built binary, and a reachable OpenAI-compatible server for the eval suites. `scripts/eval.sh` defaults to a local server; set `EVAL_PROVIDER` and `EVAL_BASE_URL` for another. Each iteration:
+`scripts/improve-loop.sh` is an eval-gated hill climb over the agent's behaviour. It needs a clean working tree, a branch other than `main` or `master` unless `--allow-main`, a built binary, and a reachable OpenAI-compatible endpoint for the eval suites. `scripts/eval.sh` defaults to the `glm-coding-plan` preset (`glm-5.3-flash`, with its key in `GG_API_KEY`); set `EVAL_PROVIDER` to another preset, or `EVAL_BASE_URL` with `EVAL_MODEL` for any OpenAI-compatible endpoint. Each iteration:
 
 1. captures a baseline with `scripts/eval.sh`, retaining sessions;
 2. digests the baseline sessions for friction;
@@ -43,11 +43,11 @@ scripts/improve-loop.sh --compare base.jsonl candidate.jsonl
 
 `--repetitions` defaults to three. Each suite runs that many times on each side and the comparison uses medians, so a single lucky run does not decide the outcome. The work directory must be outside the repository. `--eval-suite all` already includes the heldout tasks, so it cannot be combined with `--heldout-check`.
 
-The editor may not touch `scripts/`, `Cargo.toml`, `Cargo.lock`, `fixtures/`, `benches/`, or a dedicated test path. A normal run evaluates a pristine copy of `scripts/eval.sh` from the starting commit, so editing the harness cannot change the measurement.
+The editor may not touch `scripts/`, `Cargo.toml`, `Cargo.lock`, `src/config/presets.toml`, `fixtures/`, `benches/`, or a dedicated test path. A normal run evaluates a pristine copy of `scripts/eval.sh` from the starting commit, so editing the harness cannot change the measurement.
 
 The heldout tasks live in `scripts/eval.sh`. The editor is told not to inspect the eval definitions, but the file is in the repository. Treat the heldout pass as an overfitting smoke test, not a blind benchmark.
 
-The core suite is tasks T1 to T9 and the speed tasks S1 to S4: a job that outlasts the bash timeout, five reads that belong in one turn, and two multi-step edits. `EVAL_CONCURRENCY` runs that many tasks at once. The endpoint is a local Strata server by default; `EVAL_MAX_CONTEXT`, `EVAL_MODEL` and `GG_API_KEY` name a cloud endpoint instead.
+The core suite is tasks T1 to T9 and the speed tasks S1 to S4: a job that outlasts the bash timeout, five reads that belong in one turn, and two multi-step edits. `EVAL_CONCURRENCY` runs that many tasks at once. The endpoint is the `glm-coding-plan` preset by default, with its key in `GG_API_KEY`. `EVAL_PROVIDER=strata` selects the local Strata server, which is probed for its model and window; `EVAL_BASE_URL`, `EVAL_MODEL` and `EVAL_MAX_CONTEXT` name any other endpoint.
 
 ## An AAE session
 

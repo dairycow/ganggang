@@ -9,13 +9,17 @@
 # Sessions land in $SCRATCH by default; set EVAL_SESSIONS_DIR to persist
 # them (and record "session_file" per task) across the scratch cleanup.
 #
-# The endpoint is a local Strata server by default: its model and context
-# window are read from /health. EVAL_MAX_CONTEXT names both up front instead
-# (a cloud endpoint): pass EVAL_MODEL, EVAL_MAX_CONTEXT and the key in
-# GG_API_KEY, which the gg processes inherit.
+# The endpoint is the glm-coding-plan preset by default (glm-5.3-flash): with
+# no EVAL_BASE_URL, the provider's row in src/config/presets.toml supplies the
+# base URL, model, max tokens and context window, and the key travels in
+# GG_API_KEY, which the gg processes inherit. EVAL_MODEL, EVAL_MAX_TOKENS and
+# EVAL_MAX_CONTEXT override the preset's values. A loopback server
+# (EVAL_PROVIDER=strata, or EVAL_BASE_URL on 127.0.0.1) is probed on /health
+# for its model and context window instead.
 #
 # Usage:
-#   scripts/eval.sh
+#   GG_API_KEY=... scripts/eval.sh
+#   EVAL_PROVIDER=strata scripts/eval.sh
 #   EVAL_PROVIDER=llama-cpp EVAL_BASE_URL=http://127.0.0.1:8000/v1 scripts/eval.sh
 #   EVAL_SUITE=heldout GG_BIN=./target/release/gg EVAL_OUT=/tmp/eval.jsonl scripts/eval.sh
 #   EVAL_CONCURRENCY=3 EVAL_MAX_CONTEXT=262144 EVAL_MODEL=m EVAL_OUT=/tmp/e.jsonl scripts/eval.sh
@@ -32,8 +36,8 @@ ROOT="${EVAL_ROOT:-$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." >/dev/null 2>&
 GG_BIN="${GG_BIN:-$ROOT/target/debug/gg}"
 EVAL_TIMEOUT="${EVAL_TIMEOUT:-180}"
 EVAL_MAX_TURNS="${EVAL_MAX_TURNS:-25}"
-EVAL_PROVIDER="${EVAL_PROVIDER:-strata}"
-EVAL_BASE_URL="${EVAL_BASE_URL:-http://127.0.0.1:8080/v1}"
+EVAL_PROVIDER="${EVAL_PROVIDER:-glm-coding-plan}"
+EVAL_BASE_URL="${EVAL_BASE_URL:-}"
 EVAL_MODEL="${EVAL_MODEL:-}"
 EVAL_LABEL="${EVAL_LABEL:-}"
 GG_ARGS="${GG_ARGS:-}"
@@ -70,6 +74,50 @@ fi
 if [[ -n "$EVAL_OUT" ]]; then
   mkdir -p "$(dirname -- "$EVAL_OUT")"
   EVAL_OUT=$(cd -- "$(dirname -- "$EVAL_OUT")" >/dev/null 2>&1 && pwd)/$(basename -- "$EVAL_OUT")
+fi
+
+# A local server is probed on /health for its model and window and needs no
+# key; any other endpoint takes both from the preset and authenticates with
+# GG_API_KEY.
+is_loopback() {
+  case "$1" in
+    http://127.*|http://0.0.0.0*|http://localhost*|https://localhost*|http://\[::1\]*) return 0 ;;
+  esac
+  return 1
+}
+
+# With no EVAL_BASE_URL, the provider's row in the shipped presets supplies
+# the endpoint.
+if [[ -z "$EVAL_BASE_URL" ]]; then
+  PRESET=$(python3 - "$ROOT/src/config/presets.toml" "$EVAL_PROVIDER" <<'PY'
+import sys
+import tomllib
+
+try:
+    with open(sys.argv[1], "rb") as handle:
+        provider = tomllib.load(handle).get("providers", {}).get(sys.argv[2]) or {}
+except (OSError, tomllib.TOMLDecodeError):
+    provider = {}
+if not provider.get("base_url"):
+    sys.exit(f"FAIL: EVAL_BASE_URL is unset and '{sys.argv[2]}' is not a provider in {sys.argv[1]}")
+print("|".join(str(field) for field in (
+    provider["base_url"], provider.get("model") or "", provider.get("max_tokens") or 0,
+    provider.get("context_window") or 0)))
+PY
+  ) || exit 1
+  IFS='|' read -r EVAL_BASE_URL PRESET_MODEL PRESET_MAX_TOKENS PRESET_MAX_CONTEXT <<< "$PRESET"
+  if ! is_loopback "$EVAL_BASE_URL"; then
+    EVAL_MODEL="${EVAL_MODEL:-$PRESET_MODEL}"
+    [[ "$EVAL_MAX_TOKENS" =~ ^[1-9][0-9]*$ ]] || EVAL_MAX_TOKENS="$PRESET_MAX_TOKENS"
+    [[ "$EVAL_MAX_CONTEXT" =~ ^[1-9][0-9]*$ ]] || EVAL_MAX_CONTEXT="$PRESET_MAX_CONTEXT"
+  fi
+fi
+
+# The generated config names no key of its own, so without GG_API_KEY every
+# task would fail before its first request: say so once, here.
+if ! is_loopback "$EVAL_BASE_URL" && [[ -z "${GG_API_KEY:-}" ]]; then
+  echo "FAIL: GG_API_KEY is unset and $EVAL_BASE_URL is not a local server (EVAL_PROVIDER=strata selects the local one)" >&2
+  exit 1
 fi
 
 BASE_TRIMMED="${EVAL_BASE_URL%/}"

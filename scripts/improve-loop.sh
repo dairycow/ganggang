@@ -10,7 +10,8 @@
 # harness-improve skill explicitly.
 #
 # Integrity guards: the editor may not touch scripts/, Cargo.toml, Cargo.lock,
-# fixtures/, benches/, or a dedicated test path; it may not remove test or
+# fixtures/, benches/, src/config/presets.toml (it names the eval endpoint), or
+# a dedicated test path; it may not remove test or
 # assertion lines from a Rust file; and a normal run compares with a pristine
 # copy of scripts/eval.sh from the starting commit, so the measurement cannot
 # change under the candidate. A test-count floor catches deleted tests. Reverts
@@ -418,7 +419,7 @@ PY
 
 protected_path() {
   case "$1" in
-    scripts/*|Cargo.toml|Cargo.lock|fixtures/*|benches/*) return 0 ;;
+    scripts/*|Cargo.toml|Cargo.lock|fixtures/*|benches/*|src/config/presets.toml) return 0 ;;
     tests/*|*/tests/*|*/tests.rs|*_test.rs|test_*.py) return 0 ;;
   esac
   return 1
