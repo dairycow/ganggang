@@ -90,4 +90,4 @@ scripts/aae-loop.sh         # unattended AAE session: one hypothesis per experim
 
 `scripts/improve-loop.sh` and `scripts/session-digest.py` run on demand. `gg` never invokes either after a session. See [Improving the harness](https://ganggang.io/improving-the-harness.html) for the loop and the two self-improvement skills.
 
-The user guide lives in `docs/` (mdBook). `AGENTS.md` explains how docs stay in sync.
+The user guide lives in `docs/` (mdBook). [Maintaining the docs](https://ganggang.io/maintaining-docs.html) explains how they stay in sync with the code.

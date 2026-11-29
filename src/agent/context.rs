@@ -19,15 +19,21 @@ pub struct AgentsFile {
 fn preamble(tools: &[&str]) -> String {
     let has = |name: &str| tools.contains(&name);
     let mut working = Vec::new();
-    if has("edit") || has("write") {
-        working.push(
-            "- Ground every claim in tool output you have seen: read before editing, run before claiming results, never fabricate file contents, output or tests.".to_string(),
-        );
-    } else {
-        working.push(
-            "- Ground every claim in tool output you have seen: inspect before claiming results, never fabricate file contents, output or tests.".to_string(),
-        );
+    let mut ground = Vec::new();
+    if (has("edit") || has("write")) && has("read") {
+        ground.push("read before editing");
     }
+    if has("bash") {
+        ground.push("run before claiming results");
+    }
+    let ground = if ground.is_empty() {
+        "inspect before claiming results".to_string()
+    } else {
+        ground.join(", ")
+    };
+    working.push(format!(
+        "- Ground every claim in tool output you have seen: {ground}, never fabricate file contents, output or tests."
+    ));
 
     let ro_tools: Vec<&str> = ["outline", "grep", "read", "find", "ls"]
         .into_iter()
@@ -39,19 +45,23 @@ fn preamble(tools: &[&str]) -> String {
             ro_tools.join(", ")
         );
         if has("read") {
-            match (has("outline"), has("grep")) {
-                (true, true) => line.push_str(
-                    " For files over ~200 lines, start with outline or grep (`files_only: true` for broad searches), then read only the line ranges you need with targeted read(offset, limit); never page through a whole file or re-read lines already in context.",
+            let (first, hint) = match (has("outline"), has("grep")) {
+                (true, true) => (
+                    "outline or grep",
+                    " (`files_only: true` for broad searches)",
                 ),
-                (true, false) => line.push_str(
-                    " For files over ~200 lines, start with outline, then read only the line ranges you need with targeted read(offset, limit); never page through a whole file or re-read lines already in context.",
-                ),
-                (false, true) => line.push_str(
-                    " For files over ~200 lines, start with grep (`files_only: true` for broad searches), then read only the line ranges you need with targeted read(offset, limit); never page through a whole file or re-read lines already in context.",
-                ),
-                (false, false) => line.push_str(
+                (true, false) => ("outline", ""),
+                (false, true) => ("grep", " (`files_only: true` for broad searches)"),
+                (false, false) => ("", ""),
+            };
+            if first.is_empty() {
+                line.push_str(
                     " Prefer targeted read(offset, limit) over full-file reads; never re-read lines already in context.",
-                ),
+                );
+            } else {
+                line.push_str(&format!(
+                    " For files over ~200 lines, {first}{hint} first, then read(offset, limit) only the ranges you need; never re-read lines already in context."
+                ));
             }
         } else if has("grep") {
             line.push_str(" Use grep with `files_only: true` for broad searches.");
@@ -60,19 +70,16 @@ fn preamble(tools: &[&str]) -> String {
     }
 
     if has("bash") {
-        let prefix = if tools.iter().any(|t| *t != "bash") {
-            "Use native tools instead of bash (cat/sed/grep/find/python3); reserve bash for builds, tests, git and shell-only work. "
-        } else {
-            ""
-        };
-        working.push(format!(
-            "- {prefix}bash runs in cwd (never `cd <cwd> &&`) and already keeps head and tail past 10 KiB: chain dependent steps with `&&`; combine independent checks in one call; never pipe checks through `head`/`tail` without `pipefail` (it masks exit codes)."
-        ));
+        working.push(
+            "- bash runs in cwd and already keeps head and tail past 10 KiB: chain dependent steps with `&&`; combine independent checks in one call; never pipe checks through `head`/`tail` without `pipefail` (it masks exit codes)."
+                .to_string(),
+        );
     }
 
     if has("edit") {
         working.push(
-            "- For multi-file tasks, edit each file right after reading it instead of reading every file first (compaction drops earlier reads). Make the smallest exact edit; after compaction or formatting, re-read target lines before calling edit. Verify after changes, then stop without redundant re-reads or re-runs.".to_string(),
+            "- For multi-file tasks, edit each file right after reading it (compaction drops earlier reads). Make the smallest exact edit; after formatting or a compaction, re-read target lines before calling edit. Verify, then stop without redundant re-reads or re-runs."
+                .to_string(),
         );
     } else if has("write") {
         working.push(

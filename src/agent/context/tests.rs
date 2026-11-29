@@ -13,7 +13,7 @@ fn sections_appear_in_spec_order_with_no_files_or_skills() {
     let workdir_at = prompt.find("# Environment").expect("environment last");
     assert!(preamble_at < workdir_at);
     assert!(prompt.contains("Ground every claim in tool output"));
-    assert!(prompt.contains("never `cd <cwd> &&`"));
+    assert!(prompt.contains("bash runs in cwd"));
     assert!(prompt.contains("Every tool result stays in context"));
 
     // Absent inputs omit their sections entirely — no placeholder headers,
@@ -243,11 +243,16 @@ fn preamble_adapts_to_tool_allowlist() {
     assert!(bash_only.contains("bash runs in cwd"), "{bash_only}");
     assert!(bash_only.contains("pipefail"), "{bash_only}");
     assert!(
-        !bash_only.contains("Use native tools instead of bash"),
+        !bash_only.contains("outline") && !bash_only.contains("grep"),
         "{bash_only}"
     );
     assert!(!bash_only.contains("read-only calls"), "{bash_only}");
     assert!(!bash_only.contains("calling edit"), "{bash_only}");
+    assert!(
+        bash_only.contains("run before claiming results")
+            && !bash_only.contains("read before editing"),
+        "{bash_only}"
+    );
 
     let read_only =
         build_system_prompt_for(Path::new("/repo"), &[], &[], "2026-11-25", None, &["read"]);
@@ -263,6 +268,29 @@ fn preamble_adapts_to_tool_allowlist() {
     assert!(!read_only.contains("grep"), "{read_only}");
     assert!(!read_only.contains("bash"), "{read_only}");
     assert!(!read_only.contains("calling edit"), "{read_only}");
+
+    // `read` with `outline` but no `grep`: the arm that names outline alone.
+    let outlined = build_system_prompt_for(
+        Path::new("/repo"),
+        &[],
+        &[],
+        "2026-11-25",
+        None,
+        &["read", "outline"],
+    );
+    assert!(outlined.contains("outline first"), "{outlined}");
+    assert!(!outlined.contains("`files_only: true`"), "{outlined}");
+    assert!(!outlined.contains("grep"), "{outlined}");
+
+    // `write` without `read` or `bash` names neither in the grounding bullet.
+    let write_only =
+        build_system_prompt_for(Path::new("/repo"), &[], &[], "2026-11-25", None, &["write"]);
+    assert!(
+        write_only.contains("inspect before claiming results"),
+        "{write_only}"
+    );
+    assert!(!write_only.contains("read before editing"), "{write_only}");
+    assert!(!write_only.contains("run before claiming"), "{write_only}");
 }
 
 #[test]
