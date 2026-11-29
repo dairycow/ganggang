@@ -27,7 +27,7 @@ Read a text file as 1-based numbered lines (N| text). Returns up to 400 lines or
 
 ## `bash`
 
-Run a shell command in bash; returns merged stdout+stderr and the exit code. Output keeps the start and end when over 10 KiB. Nonzero exits are errors that still include the output; a timeout or abort reports any partial output. A command that may outlive the timeout takes background: true: it keeps running as a job and the result names it; wait_for: <id> waits for that job and returns its output; stop: <id> kills it. wait_job: <name> waits for a detached job the command registered in the run's job log ($GG_JOB_LOG), with a wait budget of its own. A `gg -p` started here is a nested run: it keeps this run's tools, hooks, model and limits.
+Run a shell command in bash; returns merged stdout+stderr and the exit code. Output keeps the start and end when over 10 KiB. Nonzero exits are errors that still include the output; a timeout or abort reports any partial output. A command that may outlive the timeout takes background: true: it keeps running as a job and the result names it; wait_for: &lt;id> waits for that job and returns its output; stop: &lt;id> kills it. wait_job: &lt;name> waits for a detached job the command registered in the run's job log ($GG_JOB_LOG), with a wait budget of its own. A `gg -p` started here is a nested run: it keeps this run's tools, hooks, model and limits.
 
 | Parameter | Type | Required | Description |
 |---|---|---|---|
