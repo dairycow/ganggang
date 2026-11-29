@@ -12,7 +12,7 @@ Highest wins:
 
 Merging is shallow: a higher-precedence key replaces the lower value completely. Invalid values from any source cause a startup error. Unknown keys in config files are ignored.
 
-Three settings are read from `~/.gg/config.toml` alone and ignored in a project file: `trusted_projects`, because trust is yours to give, and `redact_secrets`, `env_policy` and `env_passthrough`, because a cloned repository must not be able to switch off or loosen secret hygiene. See [Security model](security.md#secret-hygiene).
+Four settings are read from `~/.gg/config.toml` alone and ignored in a project file: `trusted_projects`, because trust is yours to give, and `redact_secrets`, `env_policy` and `env_passthrough`, because a cloned repository must not be able to switch off or loosen secret hygiene. See [Security model](security.md#secret-hygiene).
 
 ## Config file
 

@@ -79,7 +79,7 @@ When editing documentation, keep these automated checks passing:
 - All `HookEvent` variants stay named in `docs/src/guide/hooks.md`.
 - All `AgentEvent` JSON `type` strings stay named in `docs/src/guide/modes.md`.
 - All `KeyAction` key labels stay named in `docs/src/guide/tui.md`.
-- TOML blocks tagged `# ~/.gg/config.toml` or `# ~/.gg/hooks.toml` remain valid TOML accepted by the real loaders.
+- TOML blocks tagged `# ~/.gg/config.toml`, `# ~/.gg/hooks.toml` or `# ~/.gg/keys.toml` remain valid TOML accepted by the real loaders.
 - Every page in `docs/src/` stays listed in `docs/src/SUMMARY.md` with working relative links.
 
 ## Verification workflow
