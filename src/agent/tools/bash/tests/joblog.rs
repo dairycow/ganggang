@@ -1,6 +1,5 @@
 //! The job log: records a detached job registers, `wait_job` waiting on
 //! them by name, and the two wait budgets that outlast the bash ceiling.
-//! The report side's tests are in [`jobreport`](super::jobreport)'s.
 
 use std::time::Duration;
 

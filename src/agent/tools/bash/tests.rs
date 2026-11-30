@@ -9,7 +9,6 @@ use super::*;
 use crate::nested::{DEPTH, MAX_TURNS_CAP, PARENT_MODEL, PARENT_SESSION, TOOL_CAP};
 
 mod joblog;
-mod jobreport;
 mod jobs;
 
 /// Tests that keep background jobs or touch the run's job log hold this

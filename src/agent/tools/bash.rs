@@ -31,7 +31,6 @@ use crate::secrets::EnvFilter;
 
 mod hint;
 mod joblog;
-mod jobreport;
 mod jobs;
 mod output;
 mod process;
@@ -199,10 +198,6 @@ async fn run_logged(
 impl Tool for BashTool {
     fn name(&self) -> &'static str {
         "bash"
-    }
-
-    fn jobs_report(&self) -> Option<String> {
-        Some(jobreport::report(&self.jobs, &self.joblog))
     }
 
     fn description(&self) -> &'static str {

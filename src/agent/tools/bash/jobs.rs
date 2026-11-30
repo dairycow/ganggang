@@ -58,7 +58,6 @@ pub(super) type Settled = watch::Receiver<Option<std::result::Result<ExitStatus,
 
 /// One command kept past its deadline.
 pub(super) struct Job {
-    pub(super) command: String,
     capture: SharedCapture,
     pgid: Option<u32>,
     /// Set once the shell has been reaped. Until then the group id is
@@ -103,7 +102,7 @@ impl Jobs {
                 return Start::Settled(BashOutcome::Failed(format!("failed to spawn bash: {e}")));
             }
         };
-        let job = Arc::new(Job::running(spawned, command));
+        let job = Arc::new(Job::running(spawned));
         tokio::select! {
             biased;
             result = Arc::clone(&job).finished() => Start::Settled(match result {
@@ -234,11 +233,10 @@ impl Job {
     /// Hand a started command to its own task, so the call that waits on
     /// it may end first; `settled` is what that task answers, and `exited`
     /// is set as soon as the shell is reaped.
-    fn running(spawned: Spawned, command: &str) -> Self {
+    fn running(spawned: Spawned) -> Self {
         let (answer, settled) = watch::channel(None);
         let (shell_exited, exited) = watch::channel(false);
         Self {
-            command: command.to_string(),
             capture: Arc::clone(&spawned.capture),
             pgid: spawned.pgid,
             exited,

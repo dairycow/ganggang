@@ -14,8 +14,7 @@
 //! `DIR` holds `NAME.out`, `NAME.err` and `NAME.jsonl`; `NOTE` is one
 //! line on how the job ended and may be empty. The latest record for a
 //! name wins: a `done` after a `start` means finished, a `start` after a
-//! `done` a rerun, and unparsable lines are skipped. Reports live in
-//! [`jobreport`](super::jobreport).
+//! `done` a rerun, and unparsable lines are skipped.
 
 use std::collections::BTreeMap;
 use std::fs::OpenOptions;
